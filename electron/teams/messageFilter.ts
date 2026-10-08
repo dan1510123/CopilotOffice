@@ -10,7 +10,8 @@ import type {
   KnownThread,
   FilterResult,
 } from './types';
-import { activeChannelSet, classifyThread, findBinding } from './channelResolver';
+import { activeChannelSet, classifyThread, findBinding, matchingKeywordBindings } from './channelResolver';
+import { matchedKeywords } from './keywordMatch';
 
 const STALE_MS = 5 * 60 * 1000;
 
@@ -97,8 +98,21 @@ export class MessageFilter {
     const active = activeChannelSet(bindings);
     if (!active.has(msg.channelId)) return { action: 'ignore', reason: 'inactive-channel' };
 
-    // A root-level message (no thread id) is never a reply we route.
-    if (!msg.threadRootId) return { action: 'ignore', reason: 'root-message' };
+    // A root-level message (no thread id): spec 023 listener-office keyword routing. Fan out
+    // to every online, keyword-gated agent in this channel whose keywords token-match the
+    // text. A root message can never be a reply to a pending ask_user/approval/plan, so this
+    // is always a brand-new prompt. No gated match ⇒ ignore (silent — account-wide firehose).
+    if (!msg.threadRootId) {
+      const matches = matchingKeywordBindings(msg.channelId, msg.content, bindings);
+      if (matches.length === 0) return { action: 'ignore', reason: 'no-keyword-match' };
+      if (scanInjection(msg.content)) return { action: 'ignore', reason: 'injection-blocked' };
+      const allKeywords = matches.flatMap((b) => b.keywords ?? []);
+      return {
+        action: 'dispatch',
+        bindings: matches,
+        matchedKeywords: matchedKeywords(msg.content, allKeywords),
+      };
+    }
 
     // 5. classify
     const classification = classifyThread(msg.channelId, msg.threadRootId, bindings, knownThreads);

@@ -14,7 +14,9 @@ import { DispatchQueue, type DispatchItem } from './dispatchQueue';
 import { MessageFilter } from './messageFilter';
 import { normalizeHandle, assignHandle } from './handleRegistry';
 import { parseChannelLink } from './channelLink';
+import { parseThreadLink } from './threadLink';
 import { resolveChannel, activeChannelSet } from './channelResolver';
+import { tokenMatch, normalizeKeywords } from './keywordMatch';
 import { chunkReply } from './chunk';
 import { escapeHtml, linkifyHtml } from './htmlText';
 import { extractImageMarkers, loadHostedImages, hostedImagesHtml } from './imageMarker';
@@ -45,6 +47,8 @@ import type {
   PendingElicitation,
   ElicitationFieldView,
   ElicitationFieldOptionView,
+  ChannelCoords,
+  ThreadCoords,
 } from './types';
 
 export interface TeamsToast {
@@ -77,6 +81,23 @@ export interface RegisterContext {
    */
   officeMentionType?: 'user' | 'tag' | 'none';
   officeMentionValue?: string;
+  /**
+   * Listener office (spec 023): bind this PRE-EXISTING Teams thread (a message/thread
+   * deep-link) instead of auto-creating one. When present and valid, the thread's link
+   * also defines the channel (no office/default channel needed). The agent announces
+   * itself with a reply into the thread rather than starting a new one.
+   */
+  threadUrl?: string;
+  /** Listener office (spec 023): tracked keywords seeded into the binding (token match). */
+  keywords?: string[];
+  /** Listener office (spec 023): when true, the agent only answers keyword-matching messages. */
+  keywordGatingEnabled?: boolean;
+  /**
+   * Listener office (spec 023): when true this is a listener office, so a missing/invalid
+   * {@link threadUrl} is a hard error (`no-thread`) — threads are never auto-created and an
+   * agent cannot come online until a thread has been defined for it.
+   */
+  listener?: boolean;
 }
 
 export interface RegisterResult {
@@ -550,7 +571,7 @@ export class TeamsService {
     const signature = JSON.stringify([
       ctx.displayName, normalizeWorkingDir(ctx.workingDir || ''),
       ctx.officeChannelUrl, ctx.officeMentionType, ctx.officeMentionValue,
-      ctx.readySessionId,
+      ctx.readySessionId, ctx.listener, ctx.threadUrl, ctx.keywordGatingEnabled, ctx.keywords,
     ]);
     const pending = this.registrations.get(key);
     if (pending) {
@@ -612,8 +633,22 @@ export class TeamsService {
       return { success: true, state: 'paused', handle: pausedBinding.handle, threadWebUrl: pausedBinding.threadWebUrl };
     }
 
-    const channelUrl = resolveChannel({ teamsChannelUrl: ctx.officeChannelUrl }, settings);
-    const coords = parseChannelLink(channelUrl);
+    // Spec 023 listener office: an explicit existing-thread link binds that thread and
+    // defines the channel. Otherwise fall back to the office/default channel + an
+    // auto-created thread (spec-011 behavior).
+    let threadCoords: ThreadCoords | null = null;
+    if (ctx.threadUrl && ctx.threadUrl.trim()) {
+      threadCoords = parseThreadLink(ctx.threadUrl);
+      if (!threadCoords) return { success: false, error: 'invalid-thread-link' };
+    }
+    if (ctx.listener && !threadCoords) {
+      // Listener offices never auto-create: a thread must be defined before enabling.
+      return { success: false, error: 'no-thread' };
+    }
+
+    const coords: ChannelCoords | null = threadCoords
+      ? { teamId: threadCoords.teamId, channelId: threadCoords.channelId, tenantId: threadCoords.tenantId }
+      : parseChannelLink(resolveChannel({ teamsChannelUrl: ctx.officeChannelUrl }, settings));
     if (!coords) {
       return { success: false, error: 'no-channel' };
     }
@@ -671,20 +706,44 @@ export class TeamsService {
     const subject = sessionTitle ? `${displayName}: ${sessionTitle}` : `${displayName}: ${handle}`;
     const introHtml = this.buildIntro({ displayName, workingDir }, handle, sessionTitle, sessionId);
 
-    let thread: { threadRootId: string; webUrl: string };
-    try {
-      thread = await this.deps.graph.createThread({
-        teamId: coords.teamId,
-        channelId: coords.channelId,
-        subject,
-        html: introHtml,
-      });
-    } catch (e) {
-      return { success: false, error: `Failed to create Teams thread: ${(e as Error).message}` };
+    let threadRootId: string;
+    let threadWebUrl: string;
+    if (threadCoords) {
+      // Spec 023: bind a PRE-EXISTING thread. Announce presence with a reply (never a new
+      // thread) and guard both the reply's and the root's echoes (self-loop guard, D9).
+      threadRootId = threadCoords.threadRootId;
+      threadWebUrl = (ctx.threadUrl || '').trim();
+      try {
+        const posted = await this.deps.graph.replyToThread({
+          teamId: threadCoords.teamId,
+          channelId: threadCoords.channelId,
+          threadRootId: threadCoords.threadRootId,
+          html: introHtml,
+        });
+        if (posted.messageId) this.rememberPosted(posted.messageId);
+      } catch (e) {
+        return { success: false, error: `Failed to join Teams thread: ${(e as Error).message}` };
+      }
+      this.rememberPosted(threadRootId);
+      tlog(`Bound existing thread (root=${threadRootId}) for @${handle}.`);
+    } else {
+      let thread: { threadRootId: string; webUrl: string };
+      try {
+        thread = await this.deps.graph.createThread({
+          teamId: coords.teamId,
+          channelId: coords.channelId,
+          subject,
+          html: introHtml,
+        });
+      } catch (e) {
+        return { success: false, error: `Failed to create Teams thread: ${(e as Error).message}` };
+      }
+      threadRootId = thread.threadRootId;
+      threadWebUrl = thread.webUrl;
+      tlog(`Thread created (root=${threadRootId}) for @${handle}.`);
+      // Record our own post id so its Trouter echo is dropped (self-loop guard, D9).
+      this.rememberPosted(threadRootId);
     }
-    tlog(`Thread created (root=${thread.threadRootId}) for @${handle}.`);
-    // Record our own post id so its Trouter echo is dropped (self-loop guard, D9).
-    this.rememberPosted(thread.threadRootId);
 
     const paused = this.agentsPaused && !isOrchestratorKey(officeId, agentId);
     const binding: OnlineAgentBinding = {
@@ -700,14 +759,17 @@ export class TeamsService {
       tenantId: coords.tenantId,
       mentionType: ctx.officeMentionType,
       mentionValue: ctx.officeMentionValue,
-      threadRootId: thread.threadRootId,
-      threadWebUrl: thread.webUrl,
+      threadRootId,
+      threadWebUrl,
+      keywordGatingEnabled: ctx.keywordGatingEnabled ?? false,
+      keywords: normalizeKeywords(ctx.keywords),
+      boundExistingThread: !!threadCoords,
       online: false,
       pausedByUser: paused,
       lastConnected: this.now(),
     };
     this.registrationThreads.set(key, binding);
-    this.rememberThread(thread.threadRootId);
+    this.rememberThread(threadRootId);
     if (cancelled()) {
       // A Graph create cannot be undone. Preserve its identity and report partial creation.
       this.retainRegistrationThread(binding);
@@ -888,7 +950,7 @@ export class TeamsService {
     }
     // Validate paused threads through the same dedup, self-post, bot, stale,
     // channel and injection checks as online threads, before allowing a wake.
-    const routableBindings = this.bindings.map((b) =>
+    const routableBindings = !msg.threadRootId ? this.bindings : this.bindings.map((b) =>
       b.pausedByUser || this.inboundWake?.bindings.has(b) ? { ...b, online: true } : b,
     );
     const result = this.filter.evaluate(msg, routableBindings, this.knownThreads);
@@ -900,6 +962,22 @@ export class TeamsService {
     if (result.action === 'orphaned-notice') {
       tlog(`Orphaned thread ${msg.threadRootId} messaged by "${msg.senderName}" — posting inactive notice.`);
       await this.postOrphanedNotice(msg);
+      return;
+    }
+
+    // Root-message keyword fan-out (spec 023): a channel-level post that matched one or more
+    // keyword-gated agents. Each gets the same prompt and replies in its own thread. A root
+    // message can't be an answer to a pending interaction, so this bypasses the ask_user /
+    // approval / plan resolvers below entirely.
+    if (result.bindings && result.bindings.length > 0) {
+      tlog(
+        `Keyword fan-out: "${msg.senderName}" → ${result.bindings
+          .map((b) => `@${b.handle}`)
+          .join(', ')} (matched: ${(result.matchedKeywords ?? []).join(', ') || 'n/a'}).`,
+      );
+      for (const b of result.bindings) {
+        await this.dispatchPrompt(b, msg);
+      }
       return;
     }
 
@@ -987,6 +1065,23 @@ export class TeamsService {
     }
 
     tlog(`Dispatch: "${msg.senderName}" → @${binding.handle} (queued=${this.queue.pending(binding.officeId, binding.agentId)}): ${truncate(msg.content, 80)}`);
+    // Keyword gate (spec 023): in a listener office a keyword-gated agent ignores messages in
+    // its own thread that don't token-match its keywords. Applied AFTER the pending-interaction
+    // resolvers above, so an in-thread answer (which needn't contain a keyword) is never
+    // dropped. Agents with gating off answer every in-thread message (spec-011 behavior).
+    if (binding.keywordGatingEnabled && !tokenMatch(msg.content, binding.keywords ?? [])) {
+      tlog(`Keyword-gated: reply to @${binding.handle} ignored (no keyword match).`);
+      return;
+    }
+    await this.dispatchPrompt(binding, msg);
+  }
+
+  /**
+   * Enqueue a Teams message as a model prompt for one agent (per-agent FIFO) and post the
+   * optional "message received" acknowledgment. Shared by the single bound-thread dispatch
+   * and the spec-023 root-message keyword fan-out so both behave identically.
+   */
+  private async dispatchPrompt(binding: OnlineAgentBinding, msg: InboundMessage): Promise<void> {
     this.queue.enqueue({
       officeId: binding.officeId,
       agentId: binding.agentId,

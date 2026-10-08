@@ -11,6 +11,7 @@ import type {
   KnownThread,
   ThreadClassification,
 } from './types';
+import { tokenMatch } from './keywordMatch';
 
 /** Effective channel deep-link URL for an office: override ?? default. */
 export function resolveChannel(
@@ -39,6 +40,26 @@ export function findBinding(
 ): OnlineAgentBinding | undefined {
   return bindings.find(
     (b) => b.online && b.channelId === channelId && b.threadRootId === threadRootId,
+  );
+}
+
+/**
+ * Listener office (spec 023): online, keyword-gated bindings in `channelId` whose keywords
+ * token-match `content`. Used to fan a root/channel message out to every matching agent (each
+ * then replies in its own thread). Agents with gating OFF are excluded — they only respond to
+ * messages inside their own thread, never to channel-level posts.
+ */
+export function matchingKeywordBindings(
+  channelId: string,
+  content: string,
+  bindings: OnlineAgentBinding[],
+): OnlineAgentBinding[] {
+  return bindings.filter(
+    (b) =>
+      b.online &&
+      b.channelId === channelId &&
+      b.keywordGatingEnabled === true &&
+      tokenMatch(content, b.keywords ?? []),
   );
 }
 

@@ -102,6 +102,46 @@ export interface OnlineAgentBinding {
    * synthetic binding — pausing agent connections never touches it.
    */
   pausedByUser?: boolean;
+  /**
+   * Listener office (spec 023): when true, this agent responds ONLY to messages whose text
+   * token-matches {@link keywords} — even inside its own bound thread. When false/absent the
+   * agent answers every message in its thread (the spec-011 behavior). Optional for
+   * back-compat: an older persisted binding (no field) reads as "not gated".
+   */
+  keywordGatingEnabled?: boolean;
+  /** Listener office (spec 023): tracked keywords (token match, case-insensitive). */
+  keywords?: string[];
+  /**
+   * Listener office (spec 023): true when this binding was attached to a PRE-EXISTING thread
+   * (bound, not app-created). Absent ⇒ an app-created thread (spec-011 default).
+   */
+  boundExistingThread?: boolean;
+}
+
+/**
+ * Parsed coordinates of a specific channel thread (spec 023 listener office). Produced by
+ * {@link parseThreadLink}; the `threadRootId` lines up with the Trouter conversation-link
+ * `;messageid=` routing key.
+ */
+export interface ThreadCoords {
+  teamId: string;
+  channelId: string;
+  tenantId: string;
+  threadRootId: string;
+}
+
+/**
+ * Durable per-agent listener configuration (spec 023), stored on the office config at
+ * `teamsAgents[agentId]`. This is the "definition" that must exist before an agent can be
+ * brought online in a listener office, and it seeds the runtime {@link OnlineAgentBinding}.
+ */
+export interface TeamsAgentConfig {
+  /** Teams message/thread deep-link the agent binds to. Required before enabling. */
+  threadUrl: string;
+  /** Tracked keywords (token match, case-insensitive). */
+  keywords: string[];
+  /** When true, responses are keyword-gated; when false, all in-thread messages dispatch. */
+  keywordGatingEnabled: boolean;
 }
 
 /** A thread the app has ever created (retained beyond binding removal). */
@@ -292,6 +332,15 @@ export type FilterAction = 'dispatch' | 'orphaned-notice' | 'ignore';
 export interface FilterResult {
   action: FilterAction;
   classification?: ThreadClassification;
+  /** Single-target dispatch (a reply in one agent's bound thread). */
   binding?: OnlineAgentBinding;
+  /**
+   * Multi-target dispatch (spec 023): a root/channel message that keyword-matched one or more
+   * gated agents. Each receives the same prompt and replies in its own thread. Present only
+   * for the root-message fan-out path; the bound-thread path uses {@link binding}.
+   */
+  bindings?: OnlineAgentBinding[];
+  /** Keywords that matched on the fan-out path (diagnostics/logging). */
+  matchedKeywords?: string[];
   reason?: string;
 }
