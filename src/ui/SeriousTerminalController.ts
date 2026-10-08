@@ -933,6 +933,9 @@ export class SeriousTerminalController {
       showClipboardToast(`No working directory configured for ${officeId}/${agentId}`, 'error');
       return;
     }
+    // Listener office (spec 023): bind the agent's pre-defined thread + keyword config.
+    const listener = office?.teamsListener === true;
+    const agentCfg = office?.teamsAgents?.[agentId];
     const res = await window.copilotBridge.teamsRegister({
       officeId,
       agentId,
@@ -941,12 +944,24 @@ export class SeriousTerminalController {
       officeChannelUrl,
       officeMentionType: office?.teamsMentionType,
       officeMentionValue: office?.teamsMentionValue,
+      listener,
+      threadUrl: agentCfg?.threadUrl,
+      keywords: agentCfg?.keywords,
+      keywordGatingEnabled: agentCfg?.keywordGatingEnabled,
     });
     if (res?.success) {
       await this.refreshTeamsButton();
       return;
     }
     this.setTeamsButtonState(false);
+    if (res?.error === 'no-thread') {
+      showClipboardToast('Define a Teams thread for this agent first (Office Settings → Teams listener).', 'error');
+      return;
+    }
+    if (res?.error === 'invalid-thread-link') {
+      showClipboardToast('That Teams thread link is invalid — copy a message/thread link from the channel.', 'error');
+      return;
+    }
     if (res?.error === 'no-channel') {
       void this.teamsSettingsOverlay.open('No Teams channel is configured. Add a default channel link to bring agents online.');
       return;

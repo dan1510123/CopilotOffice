@@ -16,6 +16,20 @@ import {
 
 export type OfficeLayout = 'default' | 'fleet-vteam';
 
+/**
+ * Listener office (spec 023): durable per-agent Teams config. Stored on
+ * `OfficeConfig.teamsAgents[agentId]`. A thread must be defined before the agent can be
+ * brought online; keywords gate which messages the agent answers.
+ */
+export interface TeamsAgentConfig {
+  /** Teams message/thread deep-link the agent binds to (required before enabling). */
+  threadUrl: string;
+  /** Tracked keywords (token match, case-insensitive). */
+  keywords: string[];
+  /** When true, responses are keyword-gated; when false, all in-thread messages dispatch. */
+  keywordGatingEnabled: boolean;
+}
+
 export interface SeatedAgent {
   deskId: string;
   agentId: string;
@@ -38,6 +52,13 @@ export interface OfficeConfig {
    */
   teamsMentionType?: 'user' | 'tag' | 'none';
   teamsMentionValue?: string;
+  /**
+   * Listener office (spec 023): when true this office is a Teams listener. Agents bind to
+   * PRE-EXISTING threads (never auto-created) and cannot be enabled until a thread is defined.
+   */
+  teamsListener?: boolean;
+  /** Listener office (spec 023): durable per-agent thread + keyword config, keyed by agentId. */
+  teamsAgents?: Record<string, TeamsAgentConfig>;
   /**
    * Persisted "needs user review" markers (Done / Waiting) that survive an app
    * restart. Keyed by agentId. Recorded when an agent enters a review-required
@@ -253,7 +274,7 @@ export class OfficeManager {
   }
   
   // Update office config
-  updateOffice(officeId: string, updates: Partial<Pick<OfficeConfig, 'name' | 'workingDirectory' | 'layout' | 'teamsChannelUrl' | 'teamsMentionType' | 'teamsMentionValue'>>): boolean {
+  updateOffice(officeId: string, updates: Partial<Pick<OfficeConfig, 'name' | 'workingDirectory' | 'layout' | 'teamsChannelUrl' | 'teamsMentionType' | 'teamsMentionValue' | 'teamsListener' | 'teamsAgents'>>): boolean {
     const office = this.offices.get(officeId);
     if (!office) return false;
     
@@ -263,6 +284,8 @@ export class OfficeManager {
     if (updates.teamsChannelUrl !== undefined) office.config.teamsChannelUrl = updates.teamsChannelUrl;
     if (updates.teamsMentionType !== undefined) office.config.teamsMentionType = updates.teamsMentionType;
     if (updates.teamsMentionValue !== undefined) office.config.teamsMentionValue = updates.teamsMentionValue;
+    if (updates.teamsListener !== undefined) office.config.teamsListener = updates.teamsListener;
+    if (updates.teamsAgents !== undefined) office.config.teamsAgents = updates.teamsAgents;
     
     this.saveToStorage();
     this.onOfficesUpdated?.();
