@@ -116,6 +116,12 @@ export interface OnlineAgentBinding {
    * (bound, not app-created). Absent ⇒ an app-created thread (spec-011 default).
    */
   boundExistingThread?: boolean;
+  /**
+   * Listener office (spec 023): when true, suppress the "message received" acknowledgment
+   * reply for THIS agent regardless of the global {@link TeamsSettings.ackEnabled} setting.
+   * Absent/false ⇒ follow the global setting (unchanged default behavior).
+   */
+  ackDisabled?: boolean;
 }
 
 /**
@@ -142,6 +148,8 @@ export interface TeamsAgentConfig {
   keywords: string[];
   /** When true, responses are keyword-gated; when false, all in-thread messages dispatch. */
   keywordGatingEnabled: boolean;
+  /** When true, this agent never posts the "message received" ack, regardless of the global setting. */
+  ackDisabled: boolean;
 }
 
 /** A thread the app has ever created (retained beyond binding removal). */

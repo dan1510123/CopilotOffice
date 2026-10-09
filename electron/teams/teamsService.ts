@@ -98,6 +98,11 @@ export interface RegisterContext {
    * agent cannot come online until a thread has been defined for it.
    */
   listener?: boolean;
+  /**
+   * Listener office (spec 023): when true, this agent never posts the "message received"
+   * ack reply, regardless of the global {@link TeamsSettings.ackEnabled} setting.
+   */
+  ackDisabled?: boolean;
 }
 
 export interface RegisterResult {
@@ -571,7 +576,7 @@ export class TeamsService {
     const signature = JSON.stringify([
       ctx.displayName, normalizeWorkingDir(ctx.workingDir || ''),
       ctx.officeChannelUrl, ctx.officeMentionType, ctx.officeMentionValue,
-      ctx.readySessionId, ctx.listener, ctx.threadUrl, ctx.keywordGatingEnabled, ctx.keywords,
+      ctx.readySessionId, ctx.listener, ctx.threadUrl, ctx.keywordGatingEnabled, ctx.keywords, ctx.ackDisabled,
     ]);
     const pending = this.registrations.get(key);
     if (pending) {
@@ -764,6 +769,7 @@ export class TeamsService {
       keywordGatingEnabled: ctx.keywordGatingEnabled ?? false,
       keywords: normalizeKeywords(ctx.keywords),
       boundExistingThread: !!threadCoords,
+      ackDisabled: ctx.ackDisabled === true,
       online: false,
       pausedByUser: paused,
       lastConnected: this.now(),
@@ -1094,7 +1100,9 @@ export class TeamsService {
     // Immediately acknowledge receipt so the sender knows the message landed, even
     // if a prior turn is still draining. Routed through safeReply so its own Teams
     // echo is recorded in postedMessageIds and never dispatched back (self-loop guard).
-    if (this.deps.getSettings().ackEnabled) {
+    // A per-agent `ackDisabled` override (spec 023 listener office) silences this for
+    // just that agent regardless of the global ackEnabled setting.
+    if (this.deps.getSettings().ackEnabled && !binding.ackDisabled) {
       const quip = isOrchestratorKey(binding.officeId, binding.agentId)
         ? pickOrchestratorAckQuip()
         : pickAckQuip();

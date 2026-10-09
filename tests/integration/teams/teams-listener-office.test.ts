@@ -32,9 +32,10 @@ function threadUrl(root: string): string {
   return `https://teams.microsoft.com/l/message/${CHANNEL_ENC}/${root}?tenantId=tenant-1&groupId=team-1&parentMessageId=${root}`;
 }
 
-function makeHarness() {
+function makeHarness(settingsOverride: Partial<TeamsSettings> = {}) {
   const store = new InMemoryTeamsOnlineStore();
   const tokens: TokenProvider = { getToken: async () => 'fake' };
+  const effectiveSettings: TeamsSettings = { ...settings, ...settingsOverride };
 
   const createThread = vi.fn(async () => ({ threadRootId: 'created-root', webUrl: 'https://web/thread' }));
   const replied: Array<{ threadRootId: string; html: string }> = [];
@@ -67,7 +68,7 @@ function makeHarness() {
 
   const service = new TeamsService({
     store, tokens, graph, source, gateway,
-    getSettings: () => settings,
+    getSettings: () => effectiveSettings,
     emitStatus: () => {},
     emitToast: () => {},
     turnSettleMs: 5,
@@ -176,5 +177,36 @@ describe('Teams listener office (spec 023)', () => {
     h.inbound()(msg({ threadRootId: '', content: 'hello channel' }));
     await tick();
     expect(h.submitted).toHaveLength(1);
+  });
+
+  it('ackDisabled suppresses the ack reply even when the global ackEnabled setting is on', async () => {
+    const h = makeHarness({ ackEnabled: true });
+    await h.service.start();
+    await h.service.register({
+      officeId: 'office-L', agentId: 'debugger', displayName: 'Dan', workingDir: '.',
+      listener: true, threadUrl: threadUrl('rootDan'), keywordGatingEnabled: false, keywords: [],
+      ackDisabled: true,
+    });
+    h.replied.length = 0; // discard the announcement reply from register
+
+    h.inbound()(msg({ threadRootId: 'rootDan', content: 'hello there' }));
+    await tick();
+    expect(h.submitted).toEqual([{ agentId: 'debugger', prompt: 'hello there' }]);
+    // No ack reply was posted for this agent (only its eventual turn reply, if any).
+    expect(h.replied.some((r) => r.html.includes('message received'))).toBe(false);
+  });
+
+  it('without ackDisabled, the global ackEnabled setting still controls the ack reply', async () => {
+    const h = makeHarness({ ackEnabled: true });
+    await h.service.start();
+    await h.service.register({
+      officeId: 'office-L', agentId: 'generalist', displayName: 'Gene', workingDir: '.',
+      listener: true, threadUrl: threadUrl('rootGene'), keywordGatingEnabled: false, keywords: [],
+    });
+    h.replied.length = 0;
+
+    h.inbound()(msg({ threadRootId: 'rootGene', content: 'hello there' }));
+    await tick();
+    expect(h.replied.some((r) => r.html.includes('message received'))).toBe(true);
   });
 });

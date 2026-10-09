@@ -948,6 +948,7 @@ export class SeriousTerminalController {
       threadUrl: agentCfg?.threadUrl,
       keywords: agentCfg?.keywords,
       keywordGatingEnabled: agentCfg?.keywordGatingEnabled,
+      ackDisabled: agentCfg?.ackDisabled,
     });
     if (res?.success) {
       await this.refreshTeamsButton();

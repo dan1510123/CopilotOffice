@@ -28,6 +28,8 @@ export interface TeamsAgentConfig {
   keywords: string[];
   /** When true, responses are keyword-gated; when false, all in-thread messages dispatch. */
   keywordGatingEnabled: boolean;
+  /** When true, this agent never posts the "message received" ack reply (spec 023). */
+  ackDisabled: boolean;
 }
 
 export interface SeatedAgent {
