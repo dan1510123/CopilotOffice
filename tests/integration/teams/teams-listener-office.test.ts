@@ -192,8 +192,8 @@ describe('Teams listener office (spec 023)', () => {
     h.inbound()(msg({ threadRootId: 'rootDan', content: 'hello there' }));
     await tick();
     expect(h.submitted).toEqual([{ agentId: 'debugger', prompt: 'hello there' }]);
-    // No ack reply was posted for this agent (only its eventual turn reply, if any).
-    expect(h.replied.some((r) => r.html.includes('message received'))).toBe(false);
+    // No plain "ack" reply was posted for this agent (only its eventual turn reply, if any).
+    expect(h.replied.some((r) => r.html === 'ack')).toBe(false);
   });
 
   it('without ackDisabled, the global ackEnabled setting still controls the ack reply', async () => {
@@ -207,6 +207,6 @@ describe('Teams listener office (spec 023)', () => {
 
     h.inbound()(msg({ threadRootId: 'rootGene', content: 'hello there' }));
     await tick();
-    expect(h.replied.some((r) => r.html.includes('message received'))).toBe(true);
+    expect(h.replied.some((r) => r.html === 'ack')).toBe(true);
   });
 });

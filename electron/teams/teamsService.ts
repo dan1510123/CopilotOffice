@@ -27,7 +27,6 @@ import type { AutoImageRenderer } from './autoImageRenderer';
 import { normalizeWorkingDir } from './workingDir';
 import { extractFileMarkers, loadAttachmentFiles } from './fileMarker';
 import type { AttachmentFile } from './fileMarker';
-import { pickAckQuip, pickOrchestratorAckQuip } from './ackQuips';
 import { tlog, twarn } from './log';
 import { isAzLoginError } from './auth';
 import { isOrchestratorKey } from '../orchestrator/orchestratorIdentity';
@@ -1100,13 +1099,12 @@ export class TeamsService {
     // Immediately acknowledge receipt so the sender knows the message landed, even
     // if a prior turn is still draining. Routed through safeReply so its own Teams
     // echo is recorded in postedMessageIds and never dispatched back (self-loop guard).
+    // Deliberately plain — no agent label, emoji, or quip — so an ack reads exactly
+    // like a human typing "ack" and can't be distinguished from one at a glance.
     // A per-agent `ackDisabled` override (spec 023 listener office) silences this for
     // just that agent regardless of the global ackEnabled setting.
     if (this.deps.getSettings().ackEnabled && !binding.ackDisabled) {
-      const quip = isOrchestratorKey(binding.officeId, binding.agentId)
-        ? pickOrchestratorAckQuip()
-        : pickAckQuip();
-      void this.safeReply(binding, `${this.agentLabel(binding)} ⌛ ${escapeHtml(quip)} <i>(message received)</i>`);
+      void this.safeReply(binding, 'ack');
     }
   }
 
