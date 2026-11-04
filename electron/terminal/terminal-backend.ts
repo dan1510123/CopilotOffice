@@ -1746,19 +1746,20 @@ export class UiServerProcess implements TerminalProcess {
   /**
    * Submit a full prompt through the SDK control plane. The optional label is
    * intentionally not sent; server/UI wiring may render it separately later.
+   * Resolves on SDK acceptance, not model completion; submission errors reject.
    */
-  submitPrompt(text: string, _label?: string): void {
-    if (this.closed) return;
+  async submitPrompt(text: string, _label?: string): Promise<void> {
+    if (this.closed) throw new Error('Cannot submit a prompt on a closed session');
     const prompt = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
     if (!prompt) return;
 
-    this.queuedSend = this.queuedSend
-      .then(async () => {
-        await this.session.send({ prompt, mode: 'enqueue' });
-      })
-      .catch((error: unknown) => {
-        console.warn(`[UiServerProcess] Failed to submit prompt for ${this.sessionId}: ${String(error)}`);
-      });
+    const submission = this.queuedSend.then(async () => {
+      if (this.closed) throw new Error('Cannot submit a prompt on a closed session');
+      await this.session.send({ prompt, mode: 'enqueue' });
+    });
+    // Keep later submissions usable without hiding this submission's failure.
+    this.queuedSend = submission.catch(() => {});
+    await submission;
   }
 
   async submitAnswer(answer: { requestId?: string; answer: string; wasFreeform: boolean }): Promise<void> {

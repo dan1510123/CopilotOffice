@@ -96,8 +96,7 @@ describe('UiServerProcess.submitAnswer', () => {
 describe('UiServerProcess.submitPrompt (T012)', () => {
   it('sends a single enqueue turn with the exact prompt text', async () => {
     const { proc, send } = makeFakes();
-    proc.submitPrompt!('hello world');
-    await flush();
+    await proc.submitPrompt('hello world');
     expect(send).toHaveBeenCalledTimes(1);
     expect(send).toHaveBeenCalledWith({ prompt: 'hello world', mode: 'enqueue' });
   });
@@ -105,16 +104,14 @@ describe('UiServerProcess.submitPrompt (T012)', () => {
   it('preserves multi-line prompts as one turn (no early submit on newlines)', async () => {
     const { proc, send } = makeFakes();
     const multi = 'line one\nline two\nline three';
-    proc.submitPrompt!(multi);
-    await flush();
+    await proc.submitPrompt(multi);
     expect(send).toHaveBeenCalledTimes(1);
     expect(send.mock.calls[0][0]).toEqual({ prompt: multi, mode: 'enqueue' });
   });
 
   it('never includes the display-only label in the text sent to the agent', async () => {
     const { proc, send } = makeFakes();
-    proc.submitPrompt!('do the thing', 'Teams · Alice');
-    await flush();
+    await proc.submitPrompt('do the thing', 'Teams · Alice');
     const arg = send.mock.calls[0][0] as { prompt: string };
     expect(arg.prompt).toBe('do the thing');
     expect(arg.prompt).not.toContain('Teams');
@@ -124,18 +121,57 @@ describe('UiServerProcess.submitPrompt (T012)', () => {
   it('serializes multiple prompts in order behind one another', async () => {
     const order: string[] = [];
     const { proc } = makeFakes(async (req) => { order.push((req as { prompt: string }).prompt); return 'id'; });
-    proc.submitPrompt!('first');
-    proc.submitPrompt!('second');
-    await flush();
+    await Promise.all([proc.submitPrompt('first'), proc.submitPrompt('second')]);
     expect(order).toEqual(['first', 'second']);
   });
 
-  it('does not submit once the process is closed', async () => {
+  it('waits for SDK acceptance without waiting for a model idle event', async () => {
+    let accept!: (id: string) => void;
+    const accepted = new Promise<string>((resolve) => { accept = resolve; });
+    const { proc, send } = makeFakes(() => accepted);
+    let settled = false;
+    const submission = proc.submitPrompt('generate handoff').then(() => { settled = true; });
+    await flush();
+    expect(send).toHaveBeenCalledOnce();
+    expect(settled).toBe(false);
+    accept('accepted-message-id');
+    await submission;
+    expect(settled).toBe(true);
+  });
+
+  it('rejects failed acceptance without typing a fallback and permits the next queued prompt', async () => {
+    const error = new Error('SDK connection lost');
+    const { proc, send, runtime } = makeFakes();
+    send.mockRejectedValueOnce(error);
+    const failed = proc.submitPrompt('generation');
+    const next = proc.submitPrompt('retry');
+    await expect(failed).rejects.toBe(error);
+    await expect(next).resolves.toBeUndefined();
+    expect(send.mock.calls.map(([request]) => request)).toEqual([
+      { prompt: 'generation', mode: 'enqueue' },
+      { prompt: 'retry', mode: 'enqueue' },
+    ]);
+    expect(runtime.rawPty.write).not.toHaveBeenCalled();
+  });
+
+  it('rejects rather than reporting acceptance once the process is closed', async () => {
     const { proc, send } = makeFakes();
     proc.kill();
-    proc.submitPrompt!('after close');
-    await flush();
+    await expect(proc.submitPrompt('after close')).rejects.toThrow('closed session');
     expect(send).not.toHaveBeenCalled();
+  });
+
+  it('rejects a queued prompt if the process closes before its send begins', async () => {
+    let accept!: (id: string) => void;
+    const { proc, send } = makeFakes(() => new Promise<string>((resolve) => { accept = resolve; }));
+    const first = proc.submitPrompt('first');
+    await flush();
+    const queued = proc.submitPrompt('after close');
+    proc.kill();
+    accept('accepted-message-id');
+    await first;
+    await expect(queued).rejects.toThrow('closed session');
+    expect(send).toHaveBeenCalledExactlyOnceWith({ prompt: 'first', mode: 'enqueue' });
   });
 });
 
