@@ -15,6 +15,7 @@ import { sanitizeTerminalSelection } from './terminalSelection';
 import { getAutoStartCoordinator } from '../agents/AutoStartCoordinator';
 import { TeamsSettingsOverlay } from './TeamsSettingsOverlay';
 import { injectUiKit, uiButtonClass } from './uiKit';
+import { SessionHandoffControl } from './sessionHandoff';
 import { renderSessionHistoryList, type SessionHistoryEntry } from './sessionHistoryRender';
 import { perfMark } from './terminalPerf';
 import { canReuseLivePtyForNewSession, reuseLivePtyForNewSession } from './newSessionReuse';
@@ -98,6 +99,7 @@ export class TerminalOverlay {
   private getOfficeId: () => string;
   private attachedOfficeId: string | null = null;
   private isReadOnly: boolean = false;
+  private handoffControl?: SessionHandoffControl;
   /** Spec 020: single-flight latch so a rapid double-confirm can't launch overlapping switches (FR-010). */
   private restoreInFlight: boolean = false;
   private launchMode: TerminalLaunchMode = 'copilot';
@@ -1123,6 +1125,12 @@ export class TerminalOverlay {
     this.teamsRemoteBtn.title = 'Bring this agent online in a Teams channel thread';
     buttonGrid.insertBefore(this.teamsRemoteBtn, historyBtn);
     void this.refreshTeamsButton();
+    this.handoffControl?.destroy();
+    this.handoffControl = new SessionHandoffControl(window.copilotBridge, () =>
+      this.isVisible && !this.isReadOnly && this.launchMode !== 'shell' && this.currentAgentId && this.sessionId
+        ? { officeId: this.attachedOfficeId ?? this.getOfficeId(), agentId: this.currentAgentId, sourceSessionId: this.sessionId }
+        : null, [newSessionBtn, closeSessionBtn, clearHistoryBtn, historyBtn, this.teamsRemoteBtn]);
+    buttonGrid.appendChild(this.handoffControl.element);
 
     this.fullscreenBtn = document.createElement('button');
     this.fullscreenBtn.textContent = this.isFullWidth ? 'Half Width' : 'Full Width';
@@ -1289,6 +1297,7 @@ export class TerminalOverlay {
   }
 
   private async handleNewSession(): Promise<void> {
+    if (this.handoffControl?.isBusy()) return;
     if (!this.currentAgentId || !this.currentAgent || this.isReadOnly) return;
     
     // Snapshot office ID now — getOfficeId() returns the CURRENT office which may
@@ -1434,6 +1443,7 @@ export class TerminalOverlay {
   }
 
   private async handleCloseSession(): Promise<void> {
+    if (this.handoffControl?.isBusy()) return;
     if (!this.currentAgentId || this.isReadOnly) return;
 
     // Snapshot office ID — see handleNewSession comment for rationale
@@ -1558,6 +1568,7 @@ export class TerminalOverlay {
    * views (FR-017). Mirrors SeriousTerminalController.handleRestoreSession for parity (FR-011).
    */
   private async handleRestoreSession(entry: SessionHistoryEntry): Promise<void> {
+    if (this.handoffControl?.isBusy()) return;
     if (this.isReadOnly) return;                       // FR-017
     if (this.restoreInFlight) return;                  // FR-010 latch
     if (!this.currentAgentId || !this.currentAgent || !window.copilotBridge) return;
@@ -2362,6 +2373,7 @@ export class TerminalOverlay {
   }
 
   destroy(): void {
+    this.handoffControl?.destroy();
     this.hideTerminalContextMenu();
     if (this.clipboardHandler) {
       document.removeEventListener('keydown', this.clipboardHandler, true);

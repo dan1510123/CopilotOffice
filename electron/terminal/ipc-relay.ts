@@ -10,6 +10,8 @@ import * as path from 'path';
 import type { MainToServer, ServerToMain, MsgQueryAgentStatuses, BackendSelectionInfo, SessionHistoryEntry, ControlCommandName, ControlCommandResult, StartResult } from './protocol';
 import { reapRegisteredPtys } from './pty-registry';
 import { createDiagnosticLog } from '../diagnostics';
+import type { MsgHandoff } from './protocol';
+import type { HandoffResult } from './session-handoff';
 
 const diagnosticLog = createDiagnosticLog(path.resolve(process.cwd(), '.logs'), 'main');
 
@@ -225,6 +227,10 @@ export class TerminalRelay {
   }
 
   private request(msg: MainToServer & { requestId: string }): Promise<unknown> {
+    // Lifecycle mutations must never replay against a later server/session.
+    if (msg.type === 'handoff' && !this.server?.connected) {
+      return Promise.resolve({ success: false, error: 'Terminal server disconnected. Query handoff recovery after reconnect.' });
+    }
     const timeoutMs = msg.type === 'start' && msg.deadline !== undefined
       ? Math.max(1, msg.deadline - Date.now()) : this.timeoutFor(msg.type);
     return new Promise((resolve) => {
@@ -259,6 +265,10 @@ export class TerminalRelay {
 
   mainGetSessionId(officeId: string, agentId: string): Promise<string | null> {
     return this.request({ type: 'get-session-id', requestId: this.id(), officeId, agentId }) as Promise<string | null>;
+  }
+
+  mainHandoff(args: Omit<MsgHandoff, 'type' | 'requestId'>): Promise<HandoffResult> {
+    return this.request({ ...args, type: 'handoff', requestId: this.id() }) as Promise<HandoffResult>;
   }
 
   /** True only when the agent's PTY is alive AND the CLI has signalled ready. */
@@ -455,6 +465,7 @@ export class TerminalRelay {
       }
 
       onReady();
+      this.mainEvents.emit('server-ready');
       return;
     }
 
@@ -471,6 +482,9 @@ export class TerminalRelay {
     // First, mirror them to main-process consumers (e.g. the Teams service),
     // which must receive events even when no renderer window is present.
     switch (msg.type) {
+      case 'handoff-progress':
+        this.mainEvents.emit('handoff-progress', msg.record);
+        break;
       case 'copilot-event':
         if (!msg.voiceOnly) this.mainEvents.emit('copilot-event', msg.agentId, msg.event);
         break;
@@ -518,6 +532,9 @@ export class TerminalRelay {
     if (!win || win.isDestroyed()) return;
 
     switch (msg.type) {
+      case 'handoff-progress':
+        win.webContents.send('handoff-progress', msg.record);
+        break;
       case 'terminal-data':
         win.webContents.send('terminal-data', msg.agentId, msg.data, msg.officeId, msg.sessionId);
         break;

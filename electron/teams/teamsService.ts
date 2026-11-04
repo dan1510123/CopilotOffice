@@ -92,6 +92,12 @@ interface RegistrationThread extends KnownThread {
   registrationBinding?: OnlineAgentBinding;
 }
 
+interface HandoffHold {
+  operationId: string;
+  phase: 'reserving' | 'held' | 'binding' | 'finishing';
+  suppressAmbient: boolean;
+}
+
 export interface TeamsServiceDeps {
   store: TeamsOnlineStore;
   tokens: TokenProvider;
@@ -327,6 +333,11 @@ export class TeamsService {
   private pauseEpoch = 0;
   /** Keep externally-created threads even if local persistence or the connecting intent fails. */
   private readonly registrationThreads = new Map<string, OnlineAgentBinding>();
+  private readonly handoffs = new Map<string, HandoffHold>();
+  private readonly connectionMutations = new Set<string>();
+  private readonly slashMutations = new Map<string, number>();
+  private readonly interactionPosts = new Map<string, number>();
+  private readonly finishingAmbient = new Set<AmbientTurn>();
 
   constructor(private readonly deps: TeamsServiceDeps) {
     this.now = deps.now ?? Date.now;
@@ -346,7 +357,11 @@ export class TeamsService {
     const state = await this.deps.store.load();
     // 30-day GC (FR-024a).
     const { kept, removed } = gcStale(state.bindings, this.now());
-    this.bindings = kept.map((b) => ({ ...b, online: false })); // reconnect is event-driven
+    this.bindings = kept.map((b) => ({
+      ...b,
+      // Recovered threads accept replies into the held FIFO without requiring a live session.
+      online: !b.pausedByUser && this.handoffs.has(JSON.stringify([b.officeId, b.agentId])),
+    })); // ordinary reconnect is event-driven
     this.knownThreads = state.knownThreads;
     this.registrationThreads.clear();
     for (const thread of this.knownThreads) {
@@ -373,6 +388,10 @@ export class TeamsService {
 
     this.unsubEvent = this.deps.gateway.onAgentEvent((e) => this.onAgentEvent(e));
     this.unsubExit = this.deps.gateway.onSessionExit((agentId) => this.onSessionExit(agentId));
+    for (const binding of this.bindings) {
+      if (binding.online) this.deps.gateway.setForwarding(binding.officeId, binding.agentId, true);
+    }
+    this.updateSourceChannels();
 
     await this.deps.source.start((m) => {
       void this.handleInbound(m);
@@ -403,6 +422,7 @@ export class TeamsService {
     // calls stop() WITHOUT goOffline — must disable it for every online binding, else
     // the terminal server keeps mirroring events for agents that are no longer served.
     for (const b of this.bindings) {
+      this.queue.setPaused(b.officeId, b.agentId, true);
       if (b.online) this.deps.gateway.setForwarding(b.officeId, b.agentId, false);
     }
     // Drop all queued work BEFORE resolving in-flight dispatches: resolving a dispatch
@@ -437,6 +457,124 @@ export class TeamsService {
   }
 
   /**
+   * Own the routing key before awaiting the mandatory thread warning. No binding means
+   * no Teams notice, but ownership still excludes a concurrent registration.
+   */
+  async reserveHandoff(officeId: string, agentId: string, operationId: string): Promise<void> {
+    const key = JSON.stringify([officeId, agentId]);
+    if (this.handoffs.has(key)) {
+      this.requireHandoff(officeId, agentId, operationId);
+      throw new Error('Teams handoff already reserved.');
+    }
+    if (this.registrations.has(key) || this.connectionMutations.has(key) || this.slashMutations.has(key) ||
+        this.interactionPosts.has(key) ||
+        [...this.finishingAmbient].some((record) => record.officeId === officeId && record.agentId === agentId) ||
+        [this.pending, this.ambient, this.pendingQuestions, this.pendingPlans,
+          this.pendingElicitations, this.pendingApprovals].some((records) => {
+            const record = records.get(agentId);
+            return record?.officeId === officeId;
+          })) {
+      throw new Error('Teams agent has active work or an interaction pending.');
+    }
+    this.queue.hold(officeId, agentId, operationId);
+    const hold: HandoffHold = { operationId, phase: 'reserving', suppressAmbient: true };
+    this.handoffs.set(key, hold);
+    try {
+      const binding = this.findBinding(officeId, agentId);
+      if (binding) await this.postHandoffNotice(binding, '⚠️ <b>HANDOFF INITIATED</b>');
+      hold.phase = 'held';
+    } catch {
+      this.handoffs.delete(key);
+      this.queue.release(officeId, agentId, operationId);
+      throw new Error('Teams handoff initiation notice failed.');
+    }
+  }
+
+  /** Persist the destination before allowing continuation output to be mirrored. */
+  async bindHandoff(
+    officeId: string, agentId: string, operationId: string, destinationSessionId: string,
+  ): Promise<void> {
+    const hold = this.requireHandoff(officeId, agentId, operationId);
+    if (hold.phase !== 'held') throw new Error('Teams handoff operation is busy.');
+    if (!destinationSessionId) throw new Error('Teams handoff destination session is required.');
+    hold.phase = 'binding';
+    const binding = this.findBinding(officeId, agentId);
+    const original = binding?.sessionId;
+    try {
+      if (binding) {
+        binding.sessionId = destinationSessionId;
+        await this.persist();
+      }
+      this.queue.retarget(officeId, agentId, operationId, destinationSessionId);
+      hold.suppressAmbient = false;
+    } catch {
+      if (binding && original !== undefined) binding.sessionId = original;
+      throw new Error('Teams handoff binding persistence failed.');
+    } finally {
+      hold.phase = 'held';
+    }
+  }
+
+  /** Caller releases only after seed acceptance, or after a safe rollback/recovery. */
+  async finishHandoff(
+    officeId: string, agentId: string, operationId: string, error?: string,
+  ): Promise<void> {
+    const hold = this.requireHandoff(officeId, agentId, operationId);
+    if (hold.phase !== 'held') throw new Error('Teams handoff operation is busy.');
+    hold.phase = 'finishing';
+    try {
+      const binding = this.findBinding(officeId, agentId);
+      if (binding) {
+        // Never include caller errors: they can contain model output or credentials.
+        await this.postHandoffNotice(binding, error === undefined
+          ? '✅ <b>HANDOFF COMPLETE</b>'
+          : '⚠️ <b>HANDOFF FAILED</b>');
+      }
+    } catch {
+      hold.phase = 'held';
+      throw new Error('Teams handoff completion notice failed.');
+    }
+    this.handoffs.delete(JSON.stringify([officeId, agentId]));
+    const binding = this.findBinding(officeId, agentId);
+    this.queue.setPaused(officeId, agentId, !this.started || !!binding?.pausedByUser || !binding?.online);
+    this.queue.release(officeId, agentId, operationId);
+    await this.reconcileNow();
+  }
+
+  /** Durable-journal recovery must fence routing even if the old process was busy. */
+  recoverHandoff(officeId: string, agentId: string, operationId: string): void {
+    const key = JSON.stringify([officeId, agentId]);
+    if (this.handoffs.has(key)) {
+      this.requireHandoff(officeId, agentId, operationId);
+      return;
+    }
+    this.queue.hold(officeId, agentId, operationId, true);
+    this.handoffs.set(key, { operationId, phase: 'held', suppressAmbient: true });
+    this.quiesceDispatchState(officeId, agentId);
+    const binding = this.findBinding(officeId, agentId);
+    if (this.started && binding && !binding.pausedByUser) {
+      binding.online = true;
+      this.deps.gateway.setForwarding(officeId, agentId, true);
+      this.deps.emitStatus(this.toStatus(binding));
+      this.updateSourceChannels();
+    }
+  }
+
+  private requireHandoff(officeId: string, agentId: string, operationId: string): HandoffHold {
+    const hold = this.handoffs.get(JSON.stringify([officeId, agentId]));
+    if (!hold || hold.operationId !== operationId) throw new Error('Teams handoff operation mismatch.');
+    return hold;
+  }
+
+  private async postHandoffNotice(binding: OnlineAgentBinding, html: string): Promise<void> {
+    const posted = await this.deps.graph.replyToThread({
+      teamId: binding.teamId, channelId: binding.channelId,
+      threadRootId: binding.threadRootId, html,
+    });
+    if (posted?.messageId) this.rememberPosted(posted.messageId);
+  }
+
+  /**
    * Pause Teams streaming for every online, non-orchestrator binding: disables
    * forwarding (stops mirroring the agent's activity out) and marks the binding
    * offline + `pausedByUser`. The shared receive transport stays subscribed so
@@ -463,6 +601,7 @@ export class TeamsService {
       // event-driven reconnect (and register()) treat it as paused instead of
       // silently bringing it back online mid-pause.
       b.pausedByUser = true;
+      this.queue.setPaused(b.officeId, b.agentId, true);
       if (!b.online) continue;
       b.online = false;
       this.deps.gateway.setForwarding(b.officeId, b.agentId, false);
@@ -501,9 +640,18 @@ export class TeamsService {
       return { outcome: 'unavailable', count: 0, message: 'Teams remote is disabled in settings.' };
     }
     const toResume = this.bindings.filter((b) => b.pausedByUser);
-    for (const b of toResume) b.pausedByUser = false;
+    for (const b of toResume) {
+      b.pausedByUser = false;
+      if (this.handoffs.has(JSON.stringify([b.officeId, b.agentId]))) {
+        // The handoff gate, not session readiness, protects replies in this window.
+        b.online = true;
+        this.deps.gateway.setForwarding(b.officeId, b.agentId, true);
+        this.queue.setPaused(b.officeId, b.agentId, false);
+      }
+    }
     this.agentsPaused = false;
     for (const b of toResume) this.deps.emitStatus(this.toStatus(b));
+    this.updateSourceChannels();
     if (toResume.length > 0) {
       await this.persist();
     }
@@ -547,6 +695,9 @@ export class TeamsService {
     ctx: RegisterContext,
   ): Promise<RegisterResult> {
     const key = JSON.stringify([ctx.officeId, ctx.agentId]);
+    if (this.handoffs.has(key)) {
+      return Promise.resolve({ success: false, error: 'Teams handoff holds this agent.' });
+    }
     const signature = JSON.stringify([
       ctx.displayName, normalizeWorkingDir(ctx.workingDir || ''),
       ctx.officeChannelUrl, ctx.officeMentionType, ctx.officeMentionValue,
@@ -566,6 +717,7 @@ export class TeamsService {
       epoch !== this.registrationEpoch ||
       intent !== (this.registrationIntents.get(key) ?? 0) ||
       (!isOrchestratorKey(ctx.officeId, ctx.agentId) && pauseEpoch !== this.pauseEpoch) ||
+      this.handoffs.has(key) ||
       !this.deps.getSettings().enabled;
     const promise = Promise.resolve()
       .then(() => this.registerOnce(ctx, key, cancelled))
@@ -787,6 +939,7 @@ export class TeamsService {
     // a Teams-driven turn) so locally-driven turns are captured and streamed to the
     // thread too. Disabled again in goOffline.
     this.deps.gateway.setForwarding(officeId, agentId, binding.online);
+    this.queue.setPaused(officeId, agentId, !binding.online);
     this.deps.emitStatus(this.toStatus(binding));
     tlog(`${binding.pausedByUser ? 'PAUSED' : 'ONLINE'}: @${handle} (${officeId}:${agentId}). Active channels: ${activeChannelSet(this.bindings).size}.`);
 
@@ -804,6 +957,18 @@ export class TeamsService {
 
   /** Take an agent offline (connection only; session untouched). */
   async goOffline(officeId: string, agentId: string, postNotice = true): Promise<{ success: boolean }> {
+    const key = JSON.stringify([officeId, agentId]);
+    if (this.handoffs.has(key)) throw new Error('Teams handoff holds this agent.');
+    if (this.connectionMutations.has(key)) throw new Error('Teams connection change is already in progress.');
+    this.connectionMutations.add(key);
+    try {
+      return await this.takeOffline(officeId, agentId, postNotice);
+    } finally {
+      this.connectionMutations.delete(key);
+    }
+  }
+
+  private async takeOffline(officeId: string, agentId: string, postNotice: boolean): Promise<{ success: boolean }> {
     const key = JSON.stringify([officeId, agentId]);
     this.registrationIntents.set(key, (this.registrationIntents.get(key) ?? 0) + 1);
     const b = this.findBinding(officeId, agentId);
@@ -1014,6 +1179,23 @@ export class TeamsService {
    */
   private async handleSlashCommand(cmd: SlashCommand, binding: OnlineAgentBinding): Promise<void> {
     const { officeId, agentId } = binding;
+    const key = JSON.stringify([officeId, agentId]);
+    if (this.handoffs.has(key) && cmd.kind !== 'help') {
+      await this.safeReply(binding, '⚠️ A handoff is in progress. Session controls are unavailable.');
+      return;
+    }
+    this.slashMutations.set(key, (this.slashMutations.get(key) ?? 0) + 1);
+    try {
+      await this.executeSlashCommand(cmd, binding);
+    } finally {
+      const count = (this.slashMutations.get(key) ?? 1) - 1;
+      if (count) this.slashMutations.set(key, count);
+      else this.slashMutations.delete(key);
+    }
+  }
+
+  private async executeSlashCommand(cmd: SlashCommand, binding: OnlineAgentBinding): Promise<void> {
+    const { officeId, agentId } = binding;
     const label = this.agentLabel(binding);
 
     switch (cmd.kind) {
@@ -1142,14 +1324,14 @@ export class TeamsService {
     // spec 016 (Workstream B): an orchestrator tool-approval gate relayed into the
     // thread. Handle before the ask-user/dispatch split so it never streams as output.
     if (e.kind === 'permission-request') {
-      void this.onPermissionRequestEvent(e);
+      void this.forwardInteraction(e, () => this.onPermissionRequestEvent(e));
       return;
     }
     // spec 015: an `ask-user` question is handled regardless of whether the current turn
     // was Teams- or locally-initiated (FR-013). Intercept before the dispatch/ambient
     // split so it never streams as ordinary output.
     if (e.kind === 'ask-user') {
-      void this.onAskUserEvent(e);
+      void this.forwardInteraction(e, () => this.onAskUserEvent(e));
       return;
     }
     // spec 015 hardening (h1): the SDK explicitly signalled that an ask_user interaction
@@ -1168,7 +1350,7 @@ export class TeamsService {
       if (recForPlan) this.cancelSettle(recForPlan);
       const ambForPlan = this.ambient.get(e.agentId);
       if (ambForPlan) this.cancelAmbientSettle(ambForPlan);
-      void this.onPlanEvent(e);
+      void this.forwardInteraction(e, () => this.onPlanEvent(e));
       return;
     }
     // Plan mode: the runtime resolved an exit_plan_mode interaction (e.g. approved in the
@@ -1181,13 +1363,17 @@ export class TeamsService {
     // dispatch/ambient split (like ask-user/plan) so it renders + presents its fields
     // instead of streaming as ordinary output. The blocked turn stays open until resolved.
     if (e.kind === 'elicitation') {
-      void this.onElicitationEvent(e);
+      void this.forwardInteraction(e, () => this.onElicitationEvent(e));
       return;
     }
     // ask_user elicitation resolved (elicitation.completed) — the PRECISE local-answer
     // signal. Clear only the matching pending form by requestId.
     if (e.kind === 'elicitation-complete') {
       this.maybeLocalResolveElicitationByRequestId(e.agentId, e.elicitationComplete?.requestId ?? '');
+      return;
+    }
+    const binding = this.bindings.find((b) => b.agentId === e.agentId && b.online);
+    if (binding && this.handoffs.get(JSON.stringify([binding.officeId, binding.agentId]))?.suppressAmbient) {
       return;
     }
     const rec = this.pending.get(e.agentId);
@@ -1226,6 +1412,23 @@ export class TeamsService {
     }
   }
 
+  /** Fence interactions before their first async post (plans install their record later). */
+  private async forwardInteraction(e: AgentEvent, post: () => Promise<void>): Promise<void> {
+    const binding = this.bindings.find((b) => b.agentId === e.agentId && b.online);
+    if (!binding) return;
+    const key = JSON.stringify([binding.officeId, binding.agentId]);
+    this.interactionPosts.set(key, (this.interactionPosts.get(key) ?? 0) + 1);
+    try {
+      await post();
+    } catch {
+      twarn('Teams interaction forwarding failed.');
+    } finally {
+      const count = (this.interactionPosts.get(key) ?? 1) - 1;
+      if (count) this.interactionPosts.set(key, count);
+      else this.interactionPosts.delete(key);
+    }
+  }
+
   /** Clear the pending dispatch close-out timer, if armed. */
   private cancelSettle(rec: PendingTurn): void {
     if (rec.settleTimer) {
@@ -1244,7 +1447,7 @@ export class TeamsService {
    * in both cases; only what happens to the binding itself differs.
    */
   private quiesceDispatchState(officeId: string, agentId: string): void {
-    this.queue.clear(officeId, agentId);
+    if (!this.handoffs.has(JSON.stringify([officeId, agentId]))) this.queue.clear(officeId, agentId);
     const amb = this.ambient.get(agentId);
     if (amb) {
       if (amb.settleTimer) clearTimeout(amb.settleTimer);
@@ -1298,6 +1501,7 @@ export class TeamsService {
     if (!binding) return;
 
     if (e.kind === 'user-message') {
+      this.ensureAmbient(e.agentId, binding);
       // Mirror the locally-typed request into the thread (clean prompt text only —
       // empty when the CLI omitted content, in which case we skip silently).
       const text = (e.content ?? '').trim();
@@ -1376,15 +1580,20 @@ export class TeamsService {
     const rec = this.ambient.get(agentId);
     if (!rec) return;
     this.cancelAmbientSettle(rec);
+    this.finishingAmbient.add(rec);
     this.ambient.delete(agentId);
-    // Flush anything that arrived without a trailing turn-end (defensive).
-    await this.flushAmbient(rec);
-    // Same distinct-identity completion ping as a Teams-driven dispatch, now that the
-    // locally-driven agent is idle — so the operator gets notified in Teams even though
-    // the reply content itself was posted under their own (un-notifying) identity.
-    await this.maybeNotifyComplete(rec.binding, rec.lastReplyText);
-    // Spec 018 auto-render happens per-turn in flushAmbient (replace-with-fallback), so the
-    // defensive flush above already handled any qualifying residual text — nothing to do here.
+    try {
+      // Flush anything that arrived without a trailing turn-end (defensive).
+      await this.flushAmbient(rec);
+      // Same distinct-identity completion ping as a Teams-driven dispatch, now that the
+      // locally-driven agent is idle — so the operator gets notified in Teams even though
+      // the reply content itself was posted under their own (un-notifying) identity.
+      await this.maybeNotifyComplete(rec.binding, rec.lastReplyText);
+      // Spec 018 auto-render happens per-turn in flushAmbient (replace-with-fallback), so the
+      // defensive flush above already handled any qualifying residual text — nothing to do here.
+    } finally {
+      this.finishingAmbient.delete(rec);
+    }
   }
 
   /** Post a locally-typed user request into the thread, tagged so it's distinct from replies. */
@@ -2564,6 +2773,8 @@ export class TeamsService {
     agentId: string,
   ): Promise<{ success: boolean; error?: string }> {
     if (!this.started) return { success: false, error: 'not-started' };
+    const key = JSON.stringify([officeId, agentId]);
+    if (this.handoffs.has(key)) return { success: false, error: 'handoff-in-progress' };
     const b = this.findBinding(officeId, agentId);
     if (!b) return { success: false, error: 'no-binding' };
     if (b.online) return { success: true };
@@ -2577,12 +2788,15 @@ export class TeamsService {
     const ready = await this.deps.gateway.isAgentReady(officeId, agentId).catch(() => false);
     if (!ready) return { success: false, error: 'not-ready' };
     if (!this.started) return { success: false, error: 'not-started' };
+    if (this.handoffs.has(key)) return { success: false, error: 'handoff-in-progress' };
+    if (b.pausedByUser) return { success: false, error: 'paused' };
     b.sessionId = current;
     b.online = true;
     b.lastConnected = this.now();
     this.deps.gateway.setForwarding(officeId, agentId, true);
     this.deps.emitStatus(this.toStatus(b));
     await this.persist();
+    this.queue.setPaused(officeId, agentId, false);
     this.updateSourceChannels();
     tlog(`Re-onlined @${b.handle} to its persisted thread (adopted session ${current}).`);
     void this.safeReply(b, `${this.agentLabel(b)} 🔄 Reconnected — back online and ready. Reply here to continue.`);
@@ -2597,7 +2811,7 @@ export class TeamsService {
       // re-enable forwarding / post a "Reconnected" notice after shutdown began.
       if (!this.started) return;
       const key = JSON.stringify([b.officeId, b.agentId]);
-      if (this.registrations.has(key) || this.registrationThreads.has(key)) continue;
+      if (this.handoffs.has(key) || this.registrations.has(key) || this.registrationThreads.has(key)) continue;
       let current: string | null = null;
       try {
         current = await this.deps.gateway.getSessionId(b.officeId, b.agentId);
@@ -2606,6 +2820,7 @@ export class TeamsService {
       }
       if (!this.started) return; // re-check after the await
       if (this.findBinding(b.officeId, b.agentId) !== b ||
+          this.handoffs.has(key) ||
           this.registrations.has(key) || this.registrationThreads.has(key)) continue;
       if (b.online) {
         if (current !== b.sessionId) {
@@ -2632,6 +2847,7 @@ export class TeamsService {
           if (!ready) continue; // session exists but not ready yet — wait for a later pass
           if (!this.started) return; // service stopped during the await — don't reconnect
           if (this.findBinding(b.officeId, b.agentId) !== b ||
+              this.handoffs.has(key) ||
               this.registrations.has(key) || this.registrationThreads.has(key)) continue;
           // Re-check: a pause could have landed WHILE this await was in flight
           // (pauseAgentConnections runs synchronously once invoked, but this
@@ -2642,6 +2858,7 @@ export class TeamsService {
           b.lastConnected = this.now();
           // Re-enable online-lifetime event mirroring (see register).
           this.deps.gateway.setForwarding(b.officeId, b.agentId, true);
+          this.queue.setPaused(b.officeId, b.agentId, false);
           this.deps.emitStatus(this.toStatus(b));
           tlog(`Reconnected @${b.handle} to its persisted thread (session ${b.sessionId}).`);
           void this.safeReply(b, `${this.agentLabel(b)} 🔄 Reconnected — back online and ready. Reply here to continue.`);
@@ -2658,6 +2875,7 @@ export class TeamsService {
   private async onSessionExit(agentId: string): Promise<void> {
     const b = this.bindings.find((x) => x.agentId === agentId && x.online);
     if (b) {
+      if (this.handoffs.has(JSON.stringify([b.officeId, b.agentId]))) return;
       tlog(`Session exited for @${b.handle} — taking offline.`);
       await this.goOffline(b.officeId, b.agentId, true);
     }

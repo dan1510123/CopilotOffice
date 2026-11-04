@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { SessionHistoryEntry } from './protocol';
 import type { OrchestratorSettings } from '../orchestrator/orchestratorSettingsStore';
+import type { HandoffRecord, HandoffTarget, HandoffResult } from './session-handoff';
 
 // Copilot event types
 export interface CopilotEvent {
@@ -18,6 +19,17 @@ contextBridge.exposeInMainWorld('__copilotOfficeE2E', process.env.COPILOT_E2E ==
 
 // Expose protected methods to the renderer process
 contextBridge.exposeInMainWorld('copilotBridge', {
+  handoffState: (target: HandoffTarget): Promise<HandoffResult> => ipcRenderer.invoke('session-handoff-state', target),
+  handoffBegin: (target: HandoffTarget): Promise<HandoffResult> => ipcRenderer.invoke('session-handoff-begin', target),
+  handoffRetry: (target: HandoffTarget, operationId: string, confirmUncertainDelivery?: boolean): Promise<HandoffResult> =>
+    ipcRenderer.invoke('session-handoff-retry', target, operationId, confirmUncertainDelivery),
+  handoffAbort: (target: HandoffTarget, operationId: string): Promise<HandoffResult> =>
+    ipcRenderer.invoke('session-handoff-abort', target, operationId),
+  onHandoffProgress: (callback: (record: HandoffRecord) => void): (() => void) => {
+    const handler = (_event: unknown, record: HandoffRecord) => callback(record);
+    ipcRenderer.on('handoff-progress', handler);
+    return () => ipcRenderer.removeListener('handoff-progress', handler);
+  },
   onVoiceEvent: (callback: (agentId: string, event: CopilotEvent, officeId?: string, sessionId?: string) => void) => {
     const handler = (_event: unknown, agentId: string, event: CopilotEvent, officeId?: string, sessionId?: string) =>
       callback(agentId, event, officeId, sessionId);
@@ -552,6 +564,11 @@ declare global {
     __copilotOfficeDebug?: CopilotOfficeDebugApi;
     __copilotOfficeE2E?: boolean;
     copilotBridge: {
+      handoffState: (target: HandoffTarget) => Promise<HandoffResult>;
+      handoffBegin: (target: HandoffTarget) => Promise<HandoffResult>;
+      handoffRetry: (target: HandoffTarget, operationId: string, confirmUncertainDelivery?: boolean) => Promise<HandoffResult>;
+      handoffAbort: (target: HandoffTarget, operationId: string) => Promise<HandoffResult>;
+      onHandoffProgress: (callback: (record: HandoffRecord) => void) => () => void;
       onVoiceEvent: (callback: (agentId: string, event: CopilotEvent, officeId?: string, sessionId?: string) => void) => () => void;
       terminalStart: (officeId: string, agentId: string, workingDir?: string, cols?: number, rows?: number, preseededPrompt?: string, launchMode?: 'copilot' | 'shell', hostWorkingDir?: string) => Promise<{ success: boolean; pid?: number; sessionId?: string; reused?: boolean; ready?: boolean; error?: string }>;
       terminalWrite: (officeId: string, agentId: string, data: string) => Promise<{ success: boolean; error?: string }>;

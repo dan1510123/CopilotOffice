@@ -22,11 +22,13 @@ type ProcessFn = (item: DispatchItem) => Promise<void>;
 export class DispatchQueue {
   private queues = new Map<string, DispatchItem[]>();
   private processing = new Set<string>();
+  private holds = new Map<string, string>();
+  private paused = new Set<string>();
 
   constructor(private readonly process: ProcessFn) {}
 
   private key(officeId: string, agentId: string): string {
-    return `${officeId}:${agentId}`;
+    return JSON.stringify([officeId, agentId]);
   }
 
   enqueue(item: DispatchItem): void {
@@ -42,16 +44,58 @@ export class DispatchQueue {
     return this.queues.get(this.key(officeId, agentId))?.length ?? 0;
   }
 
+  /** Reserve synchronously before any external work. Recovery may hold an already-busy queue. */
+  hold(officeId: string, agentId: string, operationId: string, recover = false): void {
+    const k = this.key(officeId, agentId);
+    const owner = this.holds.get(k);
+    if (owner !== undefined) {
+      if (owner !== operationId) throw new Error('Teams queue handoff operation mismatch.');
+      return;
+    }
+    if (!recover && (this.processing.has(k) || this.pending(officeId, agentId))) {
+      throw new Error('Teams queue is busy.');
+    }
+    this.holds.set(k, operationId);
+  }
+
+  release(officeId: string, agentId: string, operationId: string): void {
+    const k = this.requireHold(officeId, agentId, operationId);
+    this.holds.delete(k);
+    void this.drain(k);
+  }
+
+  retarget(officeId: string, agentId: string, operationId: string, sessionId: string): void {
+    const k = this.requireHold(officeId, agentId, operationId);
+    for (const item of this.queues.get(k) ?? []) item.sessionId = sessionId;
+  }
+
+  /** Pause is independent of handoff ownership; releasing either gate preserves the other. */
+  setPaused(officeId: string, agentId: string, paused: boolean): void {
+    const k = this.key(officeId, agentId);
+    if (paused) this.paused.add(k);
+    else {
+      this.paused.delete(k);
+      void this.drain(k);
+    }
+  }
+
+  private requireHold(officeId: string, agentId: string, operationId: string): string {
+    const k = this.key(officeId, agentId);
+    if (this.holds.get(k) !== operationId) throw new Error('Teams queue handoff operation mismatch.');
+    return k;
+  }
+
   /** Drop all queued work for an agent (e.g. on going offline). */
   clear(officeId: string, agentId: string): void {
     this.queues.delete(this.key(officeId, agentId));
   }
 
   private async drain(k: string): Promise<void> {
-    if (this.processing.has(k)) return;
+    if (this.processing.has(k) || this.holds.has(k) || this.paused.has(k)) return;
     this.processing.add(k);
     try {
       for (;;) {
+        if (this.holds.has(k) || this.paused.has(k)) break;
         const q = this.queues.get(k);
         const item = q?.shift();
         if (!item) break;

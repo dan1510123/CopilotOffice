@@ -2,6 +2,23 @@
 // Shared by both sides — import types only, no runtime code.
 
 import { CopilotEvent } from './events-watcher';
+import type { HandoffRecord, HandoffTarget } from './session-handoff';
+
+export interface MsgHandoff {
+  type: 'handoff';
+  requestId: string;
+  action: 'reserve' | 'run' | 'seed' | 'retry' | 'abort' | 'fail' | 'query';
+  target?: HandoffTarget;
+  operationId?: string;
+  error?: string;
+  finalizationOnly?: boolean;
+  confirmUncertainDelivery?: boolean;
+}
+
+export interface SrvHandoffProgress {
+  type: 'handoff-progress';
+  record: HandoffRecord;
+}
 
 // ── Main → Server ───────────────────────────────────────────────
 
@@ -440,6 +457,7 @@ export interface MsgTransferSession {
 }
 
 export type MainToServer =
+  | MsgHandoff
   | MsgStart
   | MsgWrite
   | MsgSubmitPrompt
@@ -765,6 +783,7 @@ export interface SrvResponse {
 }
 
 export type ServerToMain =
+  | SrvHandoffProgress
   | SrvReady
   | SrvTerminalData
   | SrvTerminalExit

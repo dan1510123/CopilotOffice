@@ -6,6 +6,11 @@ export function createMockCopilotBridge(
   overrides: Partial<MockCopilotBridge> = {}
 ): MockCopilotBridge {
   const bridge: Partial<MockCopilotBridge> = {
+    handoffState: vi.fn().mockResolvedValue({ success: true, eligible: false }),
+    handoffBegin: vi.fn().mockResolvedValue({ success: false, error: 'Handoff unavailable in this fixture.' }),
+    handoffRetry: vi.fn().mockResolvedValue({ success: false, error: 'No handoff to retry.' }),
+    handoffAbort: vi.fn().mockResolvedValue({ success: true }),
+    onHandoffProgress: vi.fn().mockReturnValue(() => {}),
     terminalStart: vi.fn().mockResolvedValue({ success: true, pid: 1, sessionId: 'session-1' }),
     terminalWrite: vi.fn().mockResolvedValue({ success: true }),
     terminalSubmitAnswer: vi.fn().mockResolvedValue({ success: true }),

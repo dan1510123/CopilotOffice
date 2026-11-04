@@ -55,4 +55,65 @@ describe('DispatchQueue', () => {
     // 'first' may already be in flight; 'second' must be dropped.
     expect(seen).not.toContain('second');
   });
+
+  it('holds new arrivals, counts them and retargets/releases them in FIFO order', async () => {
+    const seen: DispatchItem[] = [];
+    const q = new DispatchQueue(async (it) => { seen.push(it); });
+    q.hold('office-0', 'gene', 'op');
+    q.hold('office-0', 'gene', 'op');
+    expect(() => q.hold('office-0', 'gene', 'other')).toThrow('mismatch');
+    q.enqueue(item('first'));
+    q.enqueue(item('second'));
+    expect(q.pending('office-0', 'gene')).toBe(2);
+    expect(seen).toEqual([]);
+    expect(() => q.retarget('office-0', 'gene', 'other', 'new')).toThrow('mismatch');
+    expect(() => q.release('office-0', 'gene', 'other')).toThrow('mismatch');
+    q.retarget('office-0', 'gene', 'op', 'new');
+    q.release('office-0', 'gene', 'op');
+    await Promise.resolve();
+    expect(seen.map((it) => [it.prompt, it.sessionId])).toEqual([['first', 'new'], ['second', 'new']]);
+    expect(q.pending('office-0', 'gene')).toBe(0);
+  });
+
+  it('refuses reservation during active processing or with queued work', async () => {
+    let done!: () => void;
+    const q = new DispatchQueue(() => new Promise<void>((resolve) => { done = resolve; }));
+    q.enqueue(item('active'));
+    expect(() => q.hold('office-0', 'gene', 'op')).toThrow('busy');
+    done();
+    await Promise.resolve();
+    q.setPaused('office-0', 'gene', true);
+    q.enqueue(item('queued'));
+    expect(() => q.hold('office-0', 'gene', 'op')).toThrow('busy');
+  });
+
+  it('recovery holds an active queue without losing arrivals or bypassing pause', async () => {
+    let done!: () => void;
+    const seen: string[] = [];
+    const q = new DispatchQueue(async (it) => {
+      seen.push(it.prompt);
+      if (it.prompt === 'active') await new Promise<void>((resolve) => { done = resolve; });
+    });
+    q.enqueue(item('active'));
+    q.hold('office-0', 'gene', 'op', true);
+    q.enqueue(item('next'));
+    done();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(seen).toEqual(['active']);
+    q.setPaused('office-0', 'gene', true);
+    q.release('office-0', 'gene', 'op');
+    expect(q.pending('office-0', 'gene')).toBe(1);
+    q.setPaused('office-0', 'gene', false);
+    await Promise.resolve();
+    expect(seen).toEqual(['active', 'next']);
+  });
+
+  it('keeps office-qualified holds independent even with delimiter-containing ids', async () => {
+    const seen: string[] = [];
+    const q = new DispatchQueue(async (it) => { seen.push(it.prompt); });
+    q.hold('office:other', 'gene', 'op');
+    q.enqueue({ ...item('independent'), officeId: 'office', agentId: 'other:gene' });
+    expect(seen).toEqual(['independent']);
+  });
 });

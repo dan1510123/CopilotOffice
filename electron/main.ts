@@ -37,6 +37,8 @@ import { deserializeOffices } from '../src/office/officePersistence';
 import { resolveOfficeAgentWorkingDir } from '../src/office/launchWorkingDir';
 import { parseChannelLink } from './teams/channelLink';
 import { resolveChannel } from './teams/channelResolver';
+import { registerHandoffIpc } from './sessionHandoffIpc';
+import { buildAgentCatalog } from '../src/office/agentCatalog';
 
 const diagnosticLog = installProcessDiagnostics('main');
 crashReporter.start({ uploadToServer: false });
@@ -201,6 +203,19 @@ app.whenReady().then(async () => {
   // Non-terminal IPC handlers (hard reload, native notifications, office persistence).
   // See electron/nonTerminalIpc.ts — extracted in S2-F so contracts live in one place.
   const officeStore = createOfficeFileStore();
+  const handoffCoordinator = registerHandoffIpc({
+    relay,
+    teams: () => teamsService,
+    validateTarget: async (target) => {
+      const loaded = officeStore.load();
+      if (!loaded.success || !loaded.data) throw new Error('Office catalog unavailable.');
+      const offices = deserializeOffices(loaded.data).offices;
+      if (target.officeId === ORCHESTRATOR_OFFICE_ID || !buildAgentCatalog(offices).some((agent) =>
+        agent.officeId === target.officeId && agent.agentId === target.agentId)) {
+        throw new Error('Handoff supports current ordinary-agent sessions only.');
+      }
+    },
+  });
   registerNonTerminalIpc({
     getMainWindow: () => mainWindow,
     onHardReloadRequested: () => { pendingHardReload = true; },
@@ -416,6 +431,7 @@ app.whenReady().then(async () => {
       emitStatus,
       emitToast,
     });
+    await handoffCoordinator.recover();
 
     registerTeamsIpc({
       service: teamsService,

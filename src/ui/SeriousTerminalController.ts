@@ -14,6 +14,7 @@ import { officeManager } from '../office/officeManager';
 import { resolveOfficeAgentWorkingDir } from '../office/launchWorkingDir';
 import { perfMark } from './terminalPerf';
 import { injectUiKit, uiButtonClass } from './uiKit';
+import { SessionHandoffControl } from './sessionHandoff';
 import { renderSessionHistoryList, type SessionHistoryEntry } from './sessionHistoryRender';
 import { canReuseLivePtyForNewSession, reuseLivePtyForNewSession } from './newSessionReuse';
 import {
@@ -99,6 +100,7 @@ export class SeriousTerminalController {
   private activeOfficeId: string | null = null;
   private activeAgentId: string | null = null;
   private visible = false;
+  private handoffControl?: SessionHandoffControl;
   private openedAt = 0;
   private sessionId: string | null = null;
   private activeOptions: SeriousTerminalOpenOptions | null = null;
@@ -329,6 +331,11 @@ export class SeriousTerminalController {
     this.teamsRemoteBtn.style.display = 'none';
     this.teamsRemoteBtn.onclick = () => { void this.handleTeamsRemote(); };
     rightHeader.insertBefore(this.teamsRemoteBtn, detachBtn);
+    this.handoffControl = new SessionHandoffControl(window.copilotBridge, () =>
+      this.visible && this.activeOptions?.launchMode !== 'shell' && this.activeOfficeId && this.activeAgentId && this.sessionId
+        ? { officeId: this.activeOfficeId, agentId: this.activeAgentId, sourceSessionId: this.sessionId }
+        : null, [newSessionBtn, closeSessionBtn, clearHistoryBtn, historyBtn, this.teamsRemoteBtn]);
+    buttonGrid.appendChild(this.handoffControl.element);
 
     this.fullscreenBtn = document.createElement('button');
     this.fullscreenBtn.textContent = this.isFullWidth ? 'Half Width' : 'Full Width';
@@ -625,6 +632,7 @@ export class SeriousTerminalController {
   }
 
   async startNewSession(options: SeriousTerminalOpenOptions): Promise<void> {
+    if (this.handoffControl?.isBusy()) return;
     if (!window.copilotBridge) return;
 
     // Ignore re-entry while a `/new` reuse is already in flight so a double-click
@@ -966,6 +974,7 @@ export class SeriousTerminalController {
   }
 
   private async handleCloseSession(): Promise<void> {
+    if (this.handoffControl?.isBusy()) return;
     if (!window.copilotBridge || !this.activeOfficeId || !this.activeAgentId) return;
     const officeId = this.activeOfficeId;
     const agentId = this.activeAgentId;
@@ -1063,6 +1072,7 @@ export class SeriousTerminalController {
    * error/advisory surfacing, then re-render. Cancel is a strict no-op (FR-004).
    */
   private async handleRestoreSession(entry: SessionHistoryEntry): Promise<void> {
+    if (this.handoffControl?.isBusy()) return;
     if (this.restoreInFlight) return;                  // FR-010 latch
     if (!this.activeOptions || !this.activeOfficeId || !this.activeAgentId || !window.copilotBridge) return;
 

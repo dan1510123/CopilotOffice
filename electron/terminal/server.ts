@@ -38,6 +38,9 @@ import { parseAdditionalParams } from './session-params';
 import { installProcessDiagnostics } from '../diagnostics';
 import { evictUnbridgedReusedTerminal } from './unbridged-recovery';
 import { didTerminalBackendFallBack, parseTerminalBackend } from '../../src/config/terminalBackend';
+import { SessionHandoff, type HandoffLaunch, type HandoffRecord, type HandoffTarget } from './session-handoff';
+import { resolveCopilotHome } from './custom-agents';
+import { resolveSkillDirectories } from './custom-skills';
 
 installProcessDiagnostics('terminal-server');
 
@@ -65,6 +68,7 @@ interface PtyProcess {
   workingDir?: string;
   hostWorkingDir?: string;
   launchMode: 'copilot' | 'shell';
+  launch?: HandoffLaunch;
 }
 
 const ptyProcesses: Map<string, PtyProcess> = new Map();
@@ -159,6 +163,7 @@ function waitForAgentReady(key: string, timeoutMs: number): Promise<void> {
 
 // Track per-agent turn activity (between turn_start and turn_end)
 const agentInTurn: Map<string, boolean> = new Map();
+const handoffActivity = new Map<string, { busy: boolean; tools: Set<string>; interactions: Set<string> }>();
 
 // Per-agent raw scrollback buffer (preserves ANSI escape sequences)
 const MAX_BUFFER_BYTES = 512 * 1024; // 512 KB
@@ -169,6 +174,106 @@ const agentScrollbackBytes: Map<string, number> = new Map();
 const DATA_DIR = path.join(process.cwd(), '.data');
 const OLD_SESSION_FILE = path.join(DATA_DIR, 'copilot-office-sessions.json');
 const OFFICES_FILE = path.join(DATA_DIR, 'copilot-offices.json');
+
+function handoffPreflight(target: HandoffTarget): HandoffLaunch {
+  const ck = compositeKey(target.officeId, target.agentId);
+  const key = getTerminalKey(target.officeId, target.agentId);
+  const proc = key ? ptyProcesses.get(key) : undefined;
+  const activity = handoffActivity.get(ck);
+  if (key !== ck || !proc || proc.launchMode !== 'copilot' || !proc.launch
+    || proc.process.supportsProgrammaticControl !== true || !agentReadyState.get(ck)) {
+    throw new Error('Handoff requires a ready ordinary-agent session with programmatic control.');
+  }
+  if (getOfficeSession(target.officeId).sessionIds.get(target.agentId) !== target.sourceSessionId) {
+    throw new Error('The selected session is no longer current.');
+  }
+  if (inFlightStarts.has(ck) || agentInTurn.get(ck) || activity?.busy
+    || activity?.tools.size || activity?.interactions.size) {
+    throw new Error('Handoff is available only when idle with no pending tools, questions, or approvals.');
+  }
+  if (!resolveSkillDirectories(proc.workingDir ?? '').some((dir) =>
+    fs.existsSync(path.join(dir, 'handoff-me', 'SKILL.md')))) {
+    throw new Error('The selected agent cannot find the handoff-me skill.');
+  }
+  return { ...proc.launch, yolo: terminalBackend?.name === 'ui-server' ? yoloEnabled : proc.launch.yolo };
+}
+
+function handoffProcess(target: HandoffTarget): PtyProcess {
+  const key = getTerminalKey(target.officeId, target.agentId);
+  const proc = key ? ptyProcesses.get(key) : undefined;
+  if (!proc) throw new Error('Handoff agent has no running session.');
+  return proc;
+}
+
+const handoffs = new SessionHandoff({
+  copilotHome: resolveCopilotHome(),
+  journalFile: path.join(DATA_DIR, 'session-handoffs.json'),
+  preflight: handoffPreflight,
+  snapshotLaunch: async (target, launch) => {
+    const proc = handoffProcess(target);
+    if (!proc.process.runControl) throw new Error('Cannot preserve the current model: session control is unavailable.');
+    const model = await proc.process.runControl({ command: 'model' });
+    if (model.kind !== 'model' || !model.current) throw new Error('Cannot determine the current agent model.');
+    return { ...launch, additionalParams: `${launch.additionalParams} --model ${JSON.stringify(model.current)}`
+      + (model.reasoningEffort ? ` --reasoning-effort ${JSON.stringify(model.reasoningEffort)}` : '') };
+  },
+  currentSession: (target) => getOfficeSession(target.officeId).sessionIds.get(target.agentId),
+  submit: async (target, prompt) => {
+    const proc = handoffProcess(target);
+    if (!proc.process.submitPrompt) throw new Error(programmaticInputUnsupportedError('prompt'));
+    await proc.process.submitPrompt(prompt, 'Handoff');
+  },
+  rotate: async (record) => {
+    const ck = compositeKey(record.officeId, record.agentId);
+    const proc = ptyProcesses.get(ck);
+    const hadViewer = hasActiveViewer(ck);
+    const wasForeground = officeForegroundCk.get(UI_SERVER_SHARED_HOST_ID) === ck;
+    if (proc) {
+      if (!killPtyProcess(proc)) throw new Error('Cannot rotate: source process cleanup failed.');
+      ptyProcesses.delete(ck);
+      agentToTerminal.delete(ck);
+    }
+    // Some backends synchronously emit exit from kill(), clearing viewer/foreground state.
+    // Restore only the outgoing selection; a later user attach still takes precedence.
+    if (hadViewer) addAgentViewer(ck, viewerMaps);
+    if (wasForeground && !officeForegroundCk.has(UI_SERVER_SHARED_HOST_ID)) {
+      officeForegroundCk.set(UI_SERVER_SHARED_HOST_ID, ck);
+    }
+    agentWatchers.get(ck)?.stop();
+    agentWatchers.delete(ck);
+    agentReadyState.delete(ck);
+    agentInTurn.delete(ck);
+    handoffActivity.delete(ck);
+    pendingPreseededPrompts.delete(ck);
+    agentScrollbackBuffers.delete(ck);
+    agentScrollbackBytes.delete(ck);
+    const data = getOfficeSession(record.officeId);
+    archiveSessionId(record.officeId, record.agentId);
+    data.sessionIds.set(record.agentId, record.destinationSessionId!);
+    data.sessionMeta.delete(record.agentId);
+    hasAutoTitled.delete(ck);
+    await saveOfficeSessionFile(record.officeId, true);
+    send({ type: 'session-meta-updated', officeId: record.officeId, agentId: record.agentId,
+      meta: { title: '', sessionId: record.destinationSessionId } });
+  },
+  ready: async (record) => {
+    await saveOfficeSessionFile(record.officeId, true);
+    const launch = record.launch;
+    const result = await startTerminalForAgent(record.officeId, record.agentId, launch.workingDir,
+      launch.cols, launch.rows, undefined, 'copilot', launch.hostWorkingDir, launch);
+    if (!result.success) throw new Error(result.error ?? 'Destination could not start.');
+    const proc = handoffProcess(record);
+    if (proc.process.supportsProgrammaticControl !== true) throw new Error('Destination has no programmatic control.');
+    if (proc.process.whenReady) await proc.process.whenReady(60_000);
+    else await waitForAgentReady(compositeKey(record.officeId, record.agentId), 60_000);
+    if (proc.sessionId !== record.destinationSessionId) throw new Error('Backend attached a different destination session.');
+    // Keep an existing viewer attached without claiming another agent's foreground.
+    if (officeForegroundCk.get(UI_SERVER_SHARED_HOST_ID) === compositeKey(record.officeId, record.agentId)) {
+      await proc.process.setForeground?.();
+    }
+  },
+  onProgress: (record) => send({ type: 'handoff-progress', record }),
+});
 
 // Per-office session state
 interface OfficeSessionData {
@@ -273,8 +378,10 @@ async function loadOfficeSessionFile(officeId: string): Promise<void> {
   }
 }
 
-async function saveOfficeSessionFile(officeId: string): Promise<void> {
-  try {
+const sessionSaveQueues = new Map<string, Promise<void>>();
+
+async function saveOfficeSessionFile(officeId: string, strict = false): Promise<void> {
+  const write = async () => {
     await fs.promises.mkdir(DATA_DIR, { recursive: true });
     const data = getOfficeSession(officeId);
     const json = {
@@ -282,9 +389,20 @@ async function saveOfficeSessionFile(officeId: string): Promise<void> {
       history: Object.fromEntries(data.sessionHistory),
       metadata: Object.fromEntries(data.sessionMeta),
     };
-    await fs.promises.writeFile(getSessionFile(officeId), JSON.stringify(json, null, 2));
-  } catch (e) {
-    console.error(`[TermServer] Failed to save sessions for ${officeId}:`, e);
+    const destination = getSessionFile(officeId);
+    await fs.promises.writeFile(`${destination}.tmp`, JSON.stringify(json, null, 2));
+    await fs.promises.rename(`${destination}.tmp`, destination);
+  };
+  const prior = sessionSaveQueues.get(officeId) ?? Promise.resolve();
+  const task = prior.then(write, write);
+  sessionSaveQueues.set(officeId, task);
+  try {
+    await task;
+  } catch (error) {
+    console.error(`[TermServer] Failed to save sessions for ${officeId}:`, error);
+    if (strict) throw error;
+  } finally {
+    if (sessionSaveQueues.get(officeId) === task) sessionSaveQueues.delete(officeId);
   }
 }
 
@@ -532,6 +650,7 @@ function startTerminalForAgent(
   preseededPrompt?: string,
   launchMode: 'copilot' | 'shell' = 'copilot',
   hostWorkingDir?: string,
+  handoffLaunch?: HandoffLaunch,
 ): Promise<StartTerminalResult> {
   const ck = compositeKey(officeId, agentId);
   const pending = inFlightStarts.get(ck);
@@ -551,6 +670,7 @@ function startTerminalForAgent(
     undefined,
     launchMode,
     hostWorkingDir,
+    handoffLaunch,
   );
   const tracked = started.then((result) => {
     if (!result.success) pendingPreseededPrompts.delete(ck);
@@ -653,6 +773,7 @@ async function startTerminalForAgentImpl(
   preseededPrompt?: string,
   launchMode: 'copilot' | 'shell' = 'copilot',
   hostWorkingDir?: string,
+  handoffLaunch?: HandoffLaunch,
 ): Promise<StartTerminalResult> {
   // Spec 008-smoke: force shell mode end-to-end when the e2e harness is driving
   // the app. Avoids depending on a real copilot CLI binary on the test runner
@@ -779,14 +900,14 @@ async function startTerminalForAgentImpl(
       hostCwd,
       env: taggedEnv,
       officeId,
-      yolo: yoloEnabled,
+      yolo: handoffLaunch?.yolo ?? yoloEnabled,
       // Live getter so toggling YOLO takes effect on already-running ui-server
       // sessions (the permission handler evaluates this per request).
       isYoloEnabled: () => yoloEnabled,
       // Additional-parameters setting (e.g. "--model gpt-5.4"). node-pty appends
       // these to its `copilot --session-id` launch below; the sdk backend
       // appends them to the per-office headless host launch (once per office).
-      extraArgs: parseAdditionalParams(additionalParams),
+      extraArgs: parseAdditionalParams(handoffLaunch?.additionalParams ?? additionalParams),
     };
 
     // Backend used for THIS session — may differ from the selected backend if the
@@ -819,6 +940,8 @@ async function startTerminalForAgentImpl(
       workingDir: cwd,
       hostWorkingDir: hostCwd,
       launchMode,
+      launch: { workingDir: cwd, hostWorkingDir: hostCwd, cols: cols ?? 120, rows: rows ?? 30,
+        yolo: startOptions.yolo, additionalParams: handoffLaunch?.additionalParams ?? additionalParams },
     });
 
     agentToTerminal.set(ck, terminalKey);
@@ -957,6 +1080,27 @@ async function startTerminalForAgentImpl(
           skippedEventCount++;
           return;
         }
+
+        // A stopped source may still have queued events. Never attribute those to its replacement.
+        if (ptyProcesses.get(terminalKey)?.process !== proc) return;
+        const eventSessionId = watcher.getSessionId();
+        if (eventSessionId !== ptyProcesses.get(terminalKey)?.sessionId) return;
+        let activity = handoffActivity.get(ck);
+        if (!activity) {
+          activity = { busy: false, tools: new Set(), interactions: new Set() };
+          handoffActivity.set(ck, activity);
+        }
+        if (event.type === 'user.message' || event.type === 'assistant.turn_start') activity.busy = true;
+        if (event.type === 'session.idle') activity.busy = false;
+        if (event.type === 'tool.execution_start') activity.tools.add(String(event.data.toolCallId));
+        if (event.type === 'tool.execution_complete') activity.tools.delete(String(event.data.toolCallId));
+        if (['user_input', 'exit_plan_mode', 'elicitation', 'permission'].some((prefix) => event.type === `${prefix}.requested`)) {
+          activity.interactions.add(`${event.type.split('.')[0]}:${String(event.data.requestId ?? '')}`);
+        }
+        if (['user_input', 'exit_plan_mode', 'elicitation', 'permission'].some((prefix) => event.type === `${prefix}.completed`)) {
+          activity.interactions.delete(`${event.type.split('.')[0]}:${String(event.data.requestId ?? '')}`);
+        }
+        handoffs.observe({ officeId, agentId, sourceSessionId: eventSessionId }, event);
 
         // Forward tool events
         if (event.type === 'tool.execution_start') {
@@ -1275,6 +1419,72 @@ async function startTerminalForAgentImpl(
 // ── Message Handler ─────────────────────────────────────────────
 
 async function handleMessage(msg: MainToServer): Promise<void> {
+  if (msg.type === 'handoff') {
+    try {
+      handoffs.assertAvailable();
+      let record: HandoffRecord | undefined;
+      if (msg.action === 'query') {
+        let eligible = false;
+        let reason: string | undefined;
+        if (msg.target) {
+          record = handoffs.get(msg.target);
+          try {
+            handoffPreflight(msg.target);
+            eligible = !handoffs.locked(msg.target);
+          } catch (error) {
+            reason = error instanceof Error ? error.message : String(error);
+          }
+        }
+        send({ type: 'response', requestId: msg.requestId, result: {
+          success: true, records: handoffs.list(), record, eligible, reason,
+        } });
+        return;
+      }
+      if (msg.action === 'reserve') {
+        if (!msg.target) throw new Error('Missing handoff target.');
+        record = handoffs.reserve(msg.target);
+      } else {
+        if (!msg.operationId) throw new Error('Missing handoff operation ID.');
+        if (msg.action === 'run' || msg.action === 'retry') {
+          handoffs.run(msg.operationId, msg.action === 'retry', msg.confirmUncertainDelivery === true);
+        }
+        else if (msg.action === 'seed') {
+          // Acknowledge before the model request; final state arrives through progress.
+          void handoffs.seed(msg.operationId).catch((error: unknown) =>
+            handoffs.fail(msg.operationId!, error instanceof Error ? error.message : String(error)));
+        } else if (msg.action === 'abort') handoffs.abort(msg.operationId);
+        else if (msg.action === 'fail') handoffs.fail(msg.operationId, msg.error ?? 'Handoff coordination failed.', msg.finalizationOnly);
+      }
+      send({ type: 'response', requestId: msg.requestId, result: { success: true, record } });
+    } catch (error) {
+      send({ type: 'response', requestId: msg.requestId, result: {
+        success: false, error: error instanceof Error ? error.message : String(error),
+      } });
+    }
+    return;
+  }
+  const mutatedOffice = 'officeId' in msg ? msg.officeId : 'fromOfficeId' in msg ? msg.fromOfficeId : undefined;
+  const locked = handoffs.list().some((record) => handoffs.locked(record)
+    && (!mutatedOffice || record.officeId === mutatedOffice
+      || (msg.type === 'transfer-session' && record.officeId === msg.toOfficeId))
+    && (!('agentId' in msg) || record.agentId === msg.agentId));
+  // Keep the native TUI usable for manual consent/answers while generation runs.
+  // A new human prompt cancels generation; a changed session fails identity checks before rotation.
+  const manualGenerationInput = msg.type === 'write'
+    && !/\/(?:new|clear)\b/.test(msg.data)
+    && handoffs.get({ officeId: msg.officeId, agentId: msg.agentId })?.stage === 'generating';
+  if (locked && ['write', 'submit-prompt', 'run-control-command', 'kill', 'reset-session', 'restore-session',
+    'reset-all-sessions', 'refresh-office-backend', 'set-session-id', 'delete-office-session', 'transfer-session',
+    'clear-session-history', 'set-session-meta', 'pop-out', 'set-yolo', 'set-additional-params'].includes(msg.type) && !manualGenerationInput) {
+    if ('requestId' in msg) send({ type: 'response', requestId: msg.requestId,
+      result: { success: false, error: 'Handoff owns this session. Wait for completion or resolve its recovery state.' } });
+    return;
+  }
+  if (locked && (msg.type === 'start' || msg.type === 'activate')
+    && ((msg.type === 'start' && msg.preseededPrompt) || !getTerminalKey(msg.officeId, msg.agentId))) {
+    send({ type: 'response', requestId: msg.requestId, result: { success: false, error: 'Handoff is rotating this session.' } });
+    return;
+  }
   switch (msg.type) {
     case 'start': {
       const ck = compositeKey(msg.officeId, msg.agentId);
