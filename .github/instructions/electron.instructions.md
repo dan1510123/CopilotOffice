@@ -98,6 +98,7 @@ Set `COPILOT_OFFICE_DEBUG_COLD_START=1` (server side) or `window.__COPILOT_OFFIC
 - `server.ts` runs as a forked child process. Never import or call its functions from main.
 - Protocol types in `protocol.ts` must stay in sync with handlers in both `server.ts` and `ipc-relay.ts`.
 - UI-server `ask_user` answers must use `UiServerProcess.submitAnswer` and the request-ID-based `session.rpc.ui.handlePendingUserInput`; report success only when the RPC confirms resolution. Never type programmatic answers into the shared TUI.
+- Correlate SDK user-input and tool-backed elicitation requests with their status-tool IDs via `UserInputToolTracker`. Their matching completion must also emit `copilot-tool-complete`, even when no separate tool completion arrives; legacy user-input requests without a tool ID use a request-specific status ID.
 - UI-server SDK sessions do not inherit host `--yolo` or `--agent`: set session permission mode with `rpc.permissions.setMode` on create/resume and YOLO changes, and pass the requested agent through the SDK session config.
 - Additional Parameters use `session-params.ts` for quote-aware tokenization and explicit SDK mappings (`--agent`, `--model`, `--reasoning-effort`). Unmapped flags remain host arguments and are logged; never guess SDK property names from CLI flags.
 

@@ -52,6 +52,14 @@ describe('util/toolStatus.nextSubStateAfterToolComplete (ask_user race-guard)', 
     expect(nextSubStateAfterToolComplete([])).toEqual({ kind: 'idle' });
   });
 
+  it('resumes thinking after an answer even if background work has no active tool entry', () => {
+    expect(nextSubStateAfterToolComplete([], entry('ask-1', 'ask_user'))).toEqual({
+      kind: 'thinking',
+      detail: 'Processing...',
+    });
+    expect(nextSubStateAfterToolComplete([], entry('task-1', 'task'))).toEqual({ kind: 'idle' });
+  });
+
   it('returns thinking with the last remaining tool name when no ask_user is pending', () => {
     const next = nextSubStateAfterToolComplete([
       entry('t1', 'read_file'),

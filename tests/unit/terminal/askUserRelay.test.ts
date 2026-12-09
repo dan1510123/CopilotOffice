@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { buildAskUserRelay, normalizeAskUserArgs, formatToolStatus } from '../../../electron/terminal/events-watcher';
+import { buildAskUserRelay, normalizeAskUserArgs, formatToolStatus, UserInputToolTracker } from '../../../electron/terminal/events-watcher';
+import { addActiveTool, removeCompletedTool, nextSubStateAfterToolComplete } from '../../../src/util/toolStatus';
 
 // spec 015 — the server relays an ask_user interaction as a dedicated additive
 // copilot-ask-user event IN ADDITION to the unchanged copilot-tool-start (FR-016).
@@ -119,5 +120,58 @@ describe('normalizeAskUserArgs — upstream key-name tolerance', () => {
   it('degrades to empty options and false freeform when absent', () => {
     expect(normalizeAskUserArgs({})).toEqual({ question: '', options: [], freeform: false });
     expect(normalizeAskUserArgs(undefined)).toEqual({ question: '', options: [], freeform: false });
+  });
+});
+
+describe('UserInputToolTracker - resolved questions do not block background work', () => {
+  it('clears the waiting tool when a request completes while a subtask is running', () => {
+    const tracker = new UserInputToolTracker();
+    const toolId = tracker.start('req-1', 'ask-1');
+    const tools = [
+      { toolId, name: 'ask_user', status: 'Waiting for your answer' },
+      { toolId: 'task-1', name: 'task', status: 'Running background subtask' },
+    ];
+    expect(nextSubStateAfterToolComplete(tools)).toEqual({ kind: 'waiting' });
+    const completed = removeCompletedTool(tools, tracker.complete('req-1')!);
+    expect(completed.completed?.toolId).toBe('ask-1');
+    expect(nextSubStateAfterToolComplete(completed.tools)).toEqual({ kind: 'thinking', detail: 'task' });
+  });
+
+  it('assigns distinct status tool IDs when the SDK omits toolCallId', () => {
+    const tracker = new UserInputToolTracker();
+    const first = tracker.start('req-1', '');
+    const second = tracker.start('req-2', '');
+    expect(first).toBe('user-input:req-1');
+    expect(second).toBe('user-input:req-2');
+    const tools = addActiveTool(
+      [{ toolId: first, name: 'ask_user', status: null }],
+      { toolId: second, name: 'ask_user', status: null },
+    ).tools;
+    const completed = removeCompletedTool(tools, tracker.complete('req-1')!);
+    expect(completed.tools.map(t => t.toolId)).toEqual([second]);
+    expect(nextSubStateAfterToolComplete(completed.tools)).toEqual({ kind: 'waiting' });
+    expect(tracker.complete('req-1')).toBeUndefined();
+    expect(tracker.complete('unknown')).toBeUndefined();
+    expect(tracker.complete('req-2')).toBe(second);
+  });
+
+  it('does not disturb a different session or depend on a second tool completion', () => {
+    const firstSession = new UserInputToolTracker();
+    const secondSession = new UserInputToolTracker();
+    firstSession.start('req-1', 'ask-1');
+    secondSession.start('req-1', 'ask-2');
+    expect(firstSession.complete('req-1')).toBe('ask-1');
+    expect(firstSession.complete('req-1')).toBeUndefined();
+    expect(secondSession.complete('req-1')).toBe('ask-2');
+  });
+
+  it('tolerates the normal tool completion arriving before the request completion', () => {
+    const tracker = new UserInputToolTracker();
+    const toolId = tracker.start('form-1', 'ask-1');
+    const tools = [{ toolId, name: 'ask_user', status: null }];
+    const first = removeCompletedTool(tools, toolId);
+    const duplicate = removeCompletedTool(first.tools, tracker.complete('form-1')!);
+    expect(duplicate.completed).toBeNull();
+    expect(duplicate.tools).toEqual([]);
   });
 });

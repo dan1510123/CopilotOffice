@@ -3401,7 +3401,7 @@ if (window.copilotBridge) {
 
       // Update status based on remaining tools. Uses `nextSubStateAfterToolComplete`
       // to centralize the ask_user race-guard — see src/util/toolStatus.ts.
-      const next = nextSubStateAfterToolComplete(remaining);
+      const next = nextSubStateAfterToolComplete(remaining, completeResult.completed);
       if (next.kind === 'idle') {
         // Keep thinking while a turn is still settling; turn_end/sync will mark ready.
         const currentStatus = officeManager.getAgentStatus(officeId, agentId);
@@ -3457,10 +3457,10 @@ if (window.copilotBridge) {
       const agentTools = getCurrentAgentTools();
       const activeTools = agentTools.get(agentId) || [];
       const waitingToolActive = activeTools.some(t => isAskUserTool(t.name, t.status));
-      // Clear task summary and tool stack on turn end for clean state
+      // Keep unresolved questions correlated until their matching completion arrives.
       officeManager.setTaskSummary(officeId, agentId, null);
       if (agentTools.has(agentId)) {
-        agentTools.set(agentId, []);
+        agentTools.set(agentId, activeTools.filter(t => isAskUserTool(t.name, t.status)));
       }
       if (waitingToolActive) {
         officeManager.setAgentWaiting(officeId, agentId, 'turn_end_ask_user_active');

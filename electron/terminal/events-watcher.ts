@@ -397,6 +397,23 @@ export function normalizeAskUserArgs(args: Record<string, unknown> | undefined):
   return { question, options, freeform };
 }
 
+/** Correlates resolved SDK questions with their renderer status tools per session. */
+export class UserInputToolTracker {
+  private readonly tools = new Map<string, string>();
+
+  start(requestId: string, toolId: string): string {
+    const statusToolId = toolId || (requestId ? `user-input:${requestId}` : '');
+    if (requestId) this.tools.set(requestId, statusToolId);
+    return statusToolId;
+  }
+
+  complete(requestId: string): string | undefined {
+    const toolId = this.tools.get(requestId);
+    this.tools.delete(requestId);
+    return toolId;
+  }
+}
+
 /**
  * spec 015 — pure relay translator. Given a copilot event and the active backend
  * name, return the normalized ask_user payload to relay as `copilot-ask-user`, or

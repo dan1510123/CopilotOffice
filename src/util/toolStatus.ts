@@ -50,13 +50,18 @@ export type NextSubState =
  * `.github/copilot-instructions.md` ("treat `ask_user` as a waiting-state
  * signal even when other tools complete in the same tick").
  *
- * Returns `{ kind: 'idle' }` when no tools remain — the caller decides
- * whether to flip ready or preserve thinking based on turn state.
+ * With no tools remaining, a resolved user question resumes thinking until
+ * turn end; otherwise the caller decides whether idle means ready or settling.
  */
 export function nextSubStateAfterToolComplete(
-  remainingTools: readonly ToolEntry[]
+  remainingTools: readonly ToolEntry[],
+  completedTool?: ToolEntry,
 ): NextSubState {
-  if (remainingTools.length === 0) return { kind: 'idle' };
+  if (remainingTools.length === 0) {
+    return completedTool && isAskUserTool(completedTool.name, completedTool.status)
+      ? { kind: 'thinking', detail: 'Processing...' }
+      : { kind: 'idle' };
+  }
   if (remainingTools.some((t) => isAskUserTool(t.name, t.status))) {
     return { kind: 'waiting' };
   }

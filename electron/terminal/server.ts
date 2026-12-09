@@ -8,7 +8,7 @@ import * as fs from 'fs';
 import * as crypto from 'crypto';
 import { spawn, execSync } from 'child_process';
 import { CopilotEvent, CopilotEventSource, FileWatcherEventSourceFactory } from './event-source';
-import { formatToolStatus, buildAskUserRelay, buildPlanRelay, buildElicitationRelay } from './events-watcher';
+import { formatToolStatus, buildAskUserRelay, buildPlanRelay, buildElicitationRelay, UserInputToolTracker } from './events-watcher';
 import type { MainToServer, ServerToMain, MsgSetSessionMeta, MsgGetSessionMeta, MsgQueryAgentStatuses, SessionHistoryEntry, ActivateResult, StartResult } from './protocol';
 import { coerceHistory, pushArchivedEntry, promoteHistoryEntry } from './session-history';
 import { CopilotSdkBackend, NodePtyBackend, UiServerBackend, UI_SERVER_SHARED_HOST_ID, resolveCopilotCliPath, sanitizeCopilotPath, TerminalBackend, TerminalProcess, handlePendingUserInput, answerTransport, programmaticInputUnsupportedError, clearPendingUserInputForSession, handlePendingPlanApproval, clearPendingPlanApprovalForSession, elicitationTransport, handlePendingElicitation, clearPendingElicitationForSession } from './terminal-backend';
@@ -929,6 +929,7 @@ async function startTerminalForAgentImpl(
       // (session.on → normalized CopilotEvent); others use the file watcher.
       const watcher = proc.createEventSource ? proc.createEventSource() : eventSourceFactory.create(sessionId);
       agentWatchers.set(ck, watcher);
+      const userInputTools = new UserInputToolTracker();
 
       if (activeBackend.name === 'sdk' || activeBackend.name === 'copilot-sdk' || activeBackend.name === 'ui-server') {
         setTimeout(signalReady, 50);
@@ -986,6 +987,7 @@ async function startTerminalForAgentImpl(
           const askRelay = buildAskUserRelay(event, activeBackend.name);
           if (askRelay) {
             console.log(`[TermServer] Forwarding ask_user (user_input.requested) for ${ck}: requestId=${askRelay.requestId}, ${askRelay.options.length} option(s)`);
+            askRelay.toolId = userInputTools.start(askRelay.requestId, askRelay.toolId);
             send({ type: 'copilot-tool-start', agentId, toolName: 'ask_user', toolId: askRelay.toolId, status: 'Waiting for your answer' });
             send({ type: 'copilot-ask-user', agentId, toolId: askRelay.toolId, requestId: askRelay.requestId, question: askRelay.question, options: askRelay.options, freeform: askRelay.freeform });
           }
@@ -998,6 +1000,10 @@ async function startTerminalForAgentImpl(
           const completedRequestId = d.requestId != null ? String(d.requestId) : '';
           console.log(`[TermServer] Forwarding ask_user complete (user_input.completed) for ${ck}: requestId=${completedRequestId}`);
           send({ type: 'copilot-ask-user-complete', agentId, requestId: completedRequestId });
+          const toolId = userInputTools.complete(completedRequestId);
+          if (toolId !== undefined) {
+            send({ type: 'copilot-tool-complete', agentId, toolId, success: true });
+          }
         } else if (event.type === 'exit_plan_mode.requested') {
           // Plan mode (SDK-backed): the ephemeral request carries the plan payload
           // natively (incl. the requestId single-resolution key). Emit copilot-tool-start
@@ -1031,6 +1037,7 @@ async function startTerminalForAgentImpl(
             // empty toolId would register an active tool that never completes (no matching
             // tool.execution_complete), pinning the agent at "Waiting for your answer".
             if (elicitRelay.toolId) {
+              userInputTools.start(elicitRelay.requestId, elicitRelay.toolId);
               send({ type: 'copilot-tool-start', agentId, toolName: 'ask_user', toolId: elicitRelay.toolId, status: 'Waiting for your answer' });
             }
             send({ type: 'copilot-elicitation', agentId, toolId: elicitRelay.toolId, requestId: elicitRelay.requestId, message: elicitRelay.message, mode: elicitRelay.mode, fields: elicitRelay.fields });
@@ -1043,6 +1050,10 @@ async function startTerminalForAgentImpl(
           const completedRequestId = d.requestId != null ? String(d.requestId) : '';
           console.log(`[TermServer] Forwarding elicitation complete (elicitation.completed) for ${ck}: requestId=${completedRequestId}, action=${d.action}`);
           send({ type: 'copilot-elicitation-complete', agentId, requestId: completedRequestId, action: d.action != null ? String(d.action) : '' });
+          const toolId = userInputTools.complete(completedRequestId);
+          if (toolId !== undefined) {
+            send({ type: 'copilot-tool-complete', agentId, toolId, success: d.action === 'accept' });
+          }
         } else if (event.type === 'tool.execution_complete') {
           const d = event.data as { toolCallId: string; success: boolean };
           console.log(`[TermServer] Forwarding tool_complete for ${ck}: ${d.toolCallId}`);
