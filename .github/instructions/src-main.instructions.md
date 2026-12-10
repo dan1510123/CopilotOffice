@@ -72,6 +72,7 @@ configurable per-user via `NotificationSettingsPanel`.
 - **All IPC through `copilotBridge`** — never import Electron IPC directly in renderer code
 - **Status bar updates are debounced** — `scheduleStatusBarUpdate()` batches via `requestAnimationFrame`
 - **`ENABLE_STARTING_GUARD` flag** — secondary safety net to block stale IPC events during agent startup (server-side filtering is primary)
+- **Session titles are office-scoped** — reject stale metadata refreshes after office changes, cancel edits when their originating session changes, and keep only one live title input while asynchronous saves complete.
 
 ## Common Pitfalls
 

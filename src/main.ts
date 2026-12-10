@@ -8,6 +8,7 @@ import { MeetingScene } from './scenes/MeetingScene';
 import { OfficeShortcutListener } from './input/OfficeShortcutListener';
 import { officeManager, OfficeLayout, OfficeData } from './office/officeManager';
 import { resolveOfficeAgentWorkingDir } from './office/launchWorkingDir';
+import { SessionMetaRefresh } from './office/sessionMetaRefresh';
 import { AGENTS, AgentConfig, swapActiveAgents, restoreSeatedReserveAgents, ARCHITECT_AGENT_ID } from './config/agents';
 import { ResponsiveLayoutKey, computeResponsiveLayout } from './config/responsiveLayout';
 import { ZIndex } from './config/zIndex';
@@ -15,6 +16,7 @@ import { getLayout } from './layouts/index';
 import { SessionMetaSnapshot, DynamicCardRegion } from './layouts/types';
 import { ToastNotificationManager } from './ui/ToastNotification';
 import { showClipboardToast } from './ui/clipboardToast';
+import { beginOtherTitleEditOnPointerDown, replaceWithSessionTitleInput } from './ui/sessionTitleEditor';
 import { NotificationService } from './ui/NotificationService';
 import { SettingsPanel } from './ui/SettingsPanel';
 import { TeamsSettingsOverlay } from './ui/TeamsSettingsOverlay';
@@ -215,7 +217,7 @@ function persistAppMode(mode: AppMode): void {
   }
 }
 
-type SessionMetaCacheByOffice = Record<string, Record<string, { title: string }>>;
+type SessionMetaCacheByOffice = Record<string, Record<string, SessionMetaSnapshot>>;
 
 function loadSessionMetaCacheByOffice(): SessionMetaCacheByOffice {
   try {
@@ -236,14 +238,20 @@ function saveSessionMetaCacheByOffice(cache: SessionMetaCacheByOffice): void {
   }
 }
 
-function getSessionMetaCacheForOffice(officeId: string): Record<string, { title: string }> {
+function getSessionMetaCacheForOffice(officeId: string): Record<string, SessionMetaSnapshot> {
   const all = loadSessionMetaCacheByOffice();
   return all[officeId] || {};
 }
 
-function setSessionMetaCacheForOffice(officeId: string, meta: Record<string, { title: string }>): void {
+function setSessionMetaCacheForOffice(officeId: string, meta: Record<string, SessionMetaSnapshot>): void {
   const all = loadSessionMetaCacheByOffice();
   all[officeId] = meta;
+  saveSessionMetaCacheByOffice(all);
+}
+
+function removeSessionMetaCacheForOffice(officeId: string): void {
+  const all = loadSessionMetaCacheByOffice();
+  delete all[officeId];
   saveSessionMetaCacheByOffice(all);
 }
 
@@ -1575,7 +1583,7 @@ function showOfficeSettingsPopover(officeId: string, anchorEl: HTMLElement) {
   popover.querySelector('.osp-delete')?.addEventListener('click', () => {
     if (!canDelete) return;
     if (confirm(`Delete office "${office.config.name}"? This cannot be undone.`)) {
-      officeManager.deleteOffice(officeId);
+      if (officeManager.deleteOffice(officeId)) removeSessionMetaCacheForOffice(officeId);
       closeOfficePopover();
       switchToOffice('office-0');
     }
@@ -1650,7 +1658,7 @@ document.getElementById('close-office-btn')!.addEventListener('click', () => {
   const office = officeManager.currentOffice;
   if (!currentId || !office) return;
   if (confirm(`Close office "${office.config.name}"? This cannot be undone.`)) {
-    officeManager.deleteOffice(currentId);
+    if (officeManager.deleteOffice(currentId)) removeSessionMetaCacheForOffice(currentId);
     switchToOffice('office-0');
   }
 });
@@ -2566,6 +2574,9 @@ function registerOrchestratorSpec017Resolvers(): void {
 let lastTerminalContentHtml = '';
 let lastStatusBarHtml = '';
 let cachedSessionMeta: Record<string, SessionMetaSnapshot> = {};
+const sessionMetaRefresh = new SessionMetaRefresh<Record<string, SessionMetaSnapshot>>();
+const pendingTitleSaves = new Set<string>();
+const titleEditRevisions = new Map<string, number>();
 // Agent id whose Session Info title is currently being edited inline (or null).
 // While set, dashboard refreshes must NOT rebuild the panel innerHTML — that
 // would destroy the live edit input and interrupt typing. Instead we patch only
@@ -2719,17 +2730,21 @@ async function toggleTeamsRemoteFromOverview(agentId: string): Promise<void> {
 // Fetch session meta from backend (fire-and-forget, updates cache + UI)
 function fetchSessionMeta() {
   const officeId = officeManager.currentOfficeId || 'office-0';
+  const office = officeManager.getOffice(officeId);
   const cached = getSessionMetaCacheForOffice(officeId);
-  if (Object.keys(cached).length > 0) {
-    cachedSessionMeta = cached;
-    updateTerminalContent();
-  }
+  cachedSessionMeta = cached;
+  updateTerminalContent();
   if (!window.copilotBridge?.getAllSessionMeta) return;
-  window.copilotBridge.getAllSessionMeta(officeId).then(meta => {
-    cachedSessionMeta = meta || {};
-    setSessionMetaCacheForOffice(officeId, cachedSessionMeta);
-    updateTerminalContent();
-  }).catch(() => {});
+  void sessionMetaRefresh.load(
+    officeId,
+    () => officeManager.getOffice(officeId) === office ? officeManager.currentOfficeId : null,
+    () => window.copilotBridge.getAllSessionMeta(officeId),
+    (meta) => {
+      cachedSessionMeta = meta;
+      updateTerminalContent();
+    },
+    (meta) => setSessionMetaCacheForOffice(officeId, meta),
+  ).catch((error: unknown) => console.warn(`[Office] Failed to load session metadata for ${officeId}:`, error));
 }
 
 function updateTerminalContent() {
@@ -3023,6 +3038,9 @@ function drawOverviewSprites(attempt = 0): void {
 }
 
 function setupTerminalClickHandler() {
+  overviewHost.addEventListener('pointerdown', (event) => {
+    beginOtherTitleEditOnPointerDown(event, activeSessionTitleEditAgentId, startSessionMetaEdit);
+  });
   overviewHost.addEventListener('click', (e) => {
     const target = e.target as HTMLElement;
     const layout = getLayout(getCurrentLayout());
@@ -3206,6 +3224,16 @@ function startSessionMetaEdit(agentId: string) {
   // The editable title lives in the card header now (outside .session-meta-panel),
   // so locate it directly by agent id rather than through the panel.
   const meta = cachedSessionMeta[agentId] || { title: '' };
+  const officeId = officeManager.currentOfficeId;
+  if (!officeId) return;
+  const office = officeManager.getOffice(officeId);
+  if (!office) return;
+  const saveKey = `${officeId}:${agentId}`;
+  const editRevision = titleEditRevisions.get(saveKey) ?? 0;
+  if (pendingTitleSaves.has(saveKey)) {
+    showClipboardToast('Session title is still saving.', 'error');
+    return;
+  }
   const titleEl = overviewHost.querySelector(`.session-title-display[data-agent="${agentId}"]`) as HTMLElement | null;
   if (!titleEl) return;
 
@@ -3221,12 +3249,38 @@ function startSessionMetaEdit(agentId: string) {
 
   {
     activeSessionTitleEditAgentId = agentId;
-    replaceWithInput(titleEl, meta.title, 'Session title...', 80, async (value) => {
-      const officeId = officeManager.currentOfficeId || 'office-0';
-      await window.copilotBridge.setSessionMeta(officeId, agentId, { title: value });
-      cachedSessionMeta[agentId] = { title: value };
-      setSessionMetaCacheForOffice(officeId, cachedSessionMeta);
-      updateTerminalContent();
+    replaceWithSessionTitleInput(titleEl, meta.title, async (value) => {
+      if (officeManager.getOffice(officeId) !== office) {
+        throw new Error('The original office no longer exists.');
+      }
+      if ((titleEditRevisions.get(saveKey) ?? 0) !== editRevision) {
+        throw new Error('The session changed while its title was being edited.');
+      }
+      const currentMeta = officeManager.currentOfficeId === officeId
+        ? cachedSessionMeta[agentId]
+        : getSessionMetaCacheForOffice(officeId)[agentId];
+      if (meta.sessionId && meta.sessionId !== currentMeta?.sessionId) {
+        throw new Error('The session changed while its title was being edited.');
+      }
+      pendingTitleSaves.add(saveKey);
+      sessionMetaRefresh.invalidate();
+      try {
+        const result = await window.copilotBridge.setSessionMeta(officeId, agentId, { title: value });
+        if (!result.success) throw new Error('The session title could not be saved.');
+        if (officeManager.getOffice(officeId) !== office || (titleEditRevisions.get(saveKey) ?? 0) !== editRevision) return;
+        const officeMeta = officeManager.currentOfficeId === officeId
+          ? cachedSessionMeta
+          : getSessionMetaCacheForOffice(officeId);
+        if (meta.sessionId && meta.sessionId !== officeMeta[agentId]?.sessionId) return;
+        officeMeta[agentId] = { ...officeMeta[agentId], title: value };
+        setSessionMetaCacheForOffice(officeId, officeMeta);
+        if (officeManager.currentOfficeId === officeId) {
+          updateTerminalContent();
+          fetchSessionMeta();
+        }
+      } finally {
+        pendingTitleSaves.delete(saveKey);
+      }
     }, () => {
       // Fires on every edit-exit path (save, revert, escape). Clear the guard so
       // dashboard refreshes resume rebuilding the panel normally, then reconcile
@@ -3239,63 +3293,11 @@ function startSessionMetaEdit(agentId: string) {
         activeSessionTitleEditAgentId = null;
         updateTerminalContent();
       }
+    }, (error) => {
+      console.error(`[Office] Failed to save session title for ${officeId}/${agentId}:`, error);
+      showClipboardToast(`Could not save session title: ${error instanceof Error ? error.message : String(error)}`, 'error');
     });
   }
-}
-
-function replaceWithInput(
-  el: HTMLElement,
-  currentValue: string,
-  placeholder: string,
-  maxLength: number,
-  onSave: (value: string) => Promise<void>,
-  onEditEnd?: () => void
-) {
-  // Don't double-activate
-  if (el.querySelector('input')) return;
-
-  const input = document.createElement('input');
-  input.type = 'text';
-  input.value = currentValue;
-  input.placeholder = placeholder;
-  input.maxLength = maxLength;
-  input.style.cssText = `
-    width: 100%; background: var(--co-bg-badge-inset); border: 1px solid var(--co-sel-border);
-    color: var(--co-text-strong); font-size: ${el.style.fontSize || '12px'};
-    font-family: inherit; padding: 2px 4px; border-radius: 3px;
-    outline: none; box-sizing: border-box;
-  `;
-
-  const originalContent = el.innerHTML;
-  el.innerHTML = '';
-  el.appendChild(input);
-  input.focus();
-  input.select();
-
-  let saved = false;
-  const save = async () => {
-    if (saved) return;
-    saved = true;
-    const value = input.value.trim();
-    if (value !== currentValue) {
-      await onSave(value);
-    } else {
-      el.innerHTML = originalContent;
-    }
-    onEditEnd?.();
-  };
-
-  input.addEventListener('blur', save);
-  input.addEventListener('keydown', (e) => {
-    e.stopPropagation();
-    if (e.key === 'Enter') {
-      input.blur();
-    } else if (e.key === 'Escape') {
-      saved = true;
-      el.innerHTML = originalContent;
-      onEditEnd?.();
-    }
-  });
 }
 
 function stopInteraction() {
@@ -3516,6 +3518,9 @@ if (window.copilotBridge) {
   window.copilotBridge.onSessionMetaUpdated((agentId, meta, eventOfficeId) => {
     console.log(`[Office] Session meta updated for ${agentId}: "${meta.title}"${meta.sessionId ? ` (session ${meta.sessionId})` : ''}`);
     const officeId = officeManager.currentOfficeId || 'office-0';
+    if (eventOfficeId && !officeManager.getOffice(eventOfficeId)) return;
+    const revisionKey = `${eventOfficeId ?? officeId}:${agentId}`;
+    titleEditRevisions.set(revisionKey, (titleEditRevisions.get(revisionKey) ?? 0) + 1);
     const voiceTarget = voiceController.state.target;
     if (voiceTarget?.agentId === agentId && voiceTarget.officeId === (eventOfficeId ?? officeId) &&
         meta.sessionId && meta.sessionId !== voiceTarget.sessionId) voiceController.cancel();
@@ -3529,7 +3534,7 @@ if (window.copilotBridge) {
     }
     cachedSessionMeta[agentId] = meta;
     setSessionMetaCacheForOffice(officeId, cachedSessionMeta);
-    updateTerminalContent();
+    fetchSessionMeta();
   });
 
   // Keep renderer status in sync with the real PTY lifecycle across ALL offices.
