@@ -277,17 +277,33 @@ describe('integration/teams connection toggle (top bar)', () => {
     document.querySelector<HTMLElement>('.edit-office-btn[data-office-id="office-0"]')?.click();
     const popover = document.querySelector<HTMLElement>('.office-settings-popover');
     expect(popover).not.toBeNull();
-    const row = popover?.querySelector<HTMLElement>('.osp-ta-row[data-agent="generalist"]');
+    const listenerCheckbox = popover!.querySelector<HTMLInputElement>('.osp-teams-listener')!;
+    listenerCheckbox.checked = true;
+    listenerCheckbox.dispatchEvent(new Event('change'));
+    popover!.querySelector<HTMLElement>('.osp-open-listeners')!.click();
+    const { officeManager } = await import('../../../src/office/officeManager');
+    expect(officeManager.getOffice('office-0')?.config.teamsListener).toBeFalsy();
+    document.querySelector<HTMLElement>('#office-listener-overlay .olo-cancel')!.click();
+    expect(officeManager.getOffice('office-0')?.config.teamsListener).toBeFalsy();
+
+    document.querySelector<HTMLElement>('.edit-office-btn[data-office-id="office-0"]')?.click();
+    const popover2 = document.querySelector<HTMLElement>('.office-settings-popover')!;
+    const listenerCheckbox2 = popover2.querySelector<HTMLInputElement>('.osp-teams-listener')!;
+    listenerCheckbox2.checked = true;
+    listenerCheckbox2.dispatchEvent(new Event('change'));
+    popover2.querySelector<HTMLElement>('.osp-open-listeners')!.click();
+    const overlay = document.querySelector<HTMLElement>('#office-listener-overlay');
+    expect(overlay).not.toBeNull();
+    const row = overlay?.querySelector<HTMLElement>('.osp-ta-row[data-agent="generalist"]');
     expect(row).not.toBeNull();
     expect(row?.textContent).toContain('Gene (generalist)');
     const threadUrl = 'https://teams.microsoft.com/l/message/19%3Aabc%40thread.tacv2/root?groupId=team-1';
-    popover!.querySelector<HTMLInputElement>('.osp-teams-listener')!.checked = true;
     row!.querySelector<HTMLInputElement>('.osp-ta-thread')!.value = threadUrl;
     row!.querySelector<HTMLInputElement>('.osp-ta-keywords')!.value = 'bug, help';
     row!.querySelector<HTMLInputElement>('.osp-ta-gating')!.checked = true;
     row!.querySelector<HTMLInputElement>('.osp-ta-ack-disabled')!.checked = true;
     row!.querySelector<HTMLInputElement>('.osp-ta-init-disabled')!.checked = true;
-    popover!.querySelector<HTMLElement>('.osp-save')!.click();
+    overlay!.querySelector<HTMLElement>('.olo-save')!.click();
     await flushUi();
 
     const teamsBtn = document.querySelector<HTMLButtonElement>('.session-teams-btn[data-agent="generalist"]');

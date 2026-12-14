@@ -22,6 +22,7 @@ import { beginOtherTitleEditOnPointerDown, replaceWithSessionTitleInput } from '
 import { NotificationService } from './ui/NotificationService';
 import { SettingsPanel } from './ui/SettingsPanel';
 import { TeamsSettingsOverlay } from './ui/TeamsSettingsOverlay';
+import { OfficeListenerOverlay } from './ui/OfficeListenerOverlay';
 import { SpriteCustomizerPanel } from './ui/SpriteCustomizerPanel';
 import { OrchestratorPanel } from './ui/OrchestratorPanel';
 import { computeOfficeSummaries, resolveSwitchOffice } from './office/orchestratorOffices';
@@ -1470,13 +1471,15 @@ function showNewOfficeDialog() {
 // ── Per-Office Settings Popover ────────────────────────────────
 let activeOfficePopover: HTMLDivElement | null = null;
 
-function closeOfficePopover() {
+function closeOfficePopover(handoffToModal = false) {
   if (activeOfficePopover) {
     activeOfficePopover.remove();
     activeOfficePopover = null;
     phaserGameRef?.events.emit('settings:close');
-    // Ensure game canvas regains DOM focus
-    phaserGameRef?.events.emit('game:panel:clicked');
+    // Ensure game canvas regains DOM focus unless handing off to another modal
+    if (!handoffToModal) {
+      phaserGameRef?.events.emit('game:panel:clicked');
+    }
   }
 }
 
@@ -1507,36 +1510,14 @@ function showOfficeSettingsPopover(officeId: string, anchorEl: HTMLElement) {
 
   const escapeHtml = (s: string) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-  // Listener office (spec 023): one config row per agent (seated or already configured).
+  // Listener office (spec 023): count configured agents for compact summary in popover.
   const existingTeamsAgents = office.config.teamsAgents ?? {};
   const agentCatalog = buildAgentCatalog([office.config]);
-  const agentNames = new Map(agentCatalog.map((agent) => [agent.agentId, agent.name]));
   const seatedIds = agentCatalog
     .filter((agent) => agent.source === 'idle-seated')
     .map((agent) => agent.agentId);
   const listenerAgentIds = Array.from(new Set([...seatedIds, ...Object.keys(existingTeamsAgents)]));
-  const teamsAgentRows = listenerAgentIds
-    .map((aid) => {
-      const cfg = existingTeamsAgents[aid];
-      const threadVal = escapeHtml(cfg?.threadUrl ?? '');
-      const kwVal = escapeHtml((cfg?.keywords ?? []).join(', '));
-      const gating = cfg?.keywordGatingEnabled ?? false;
-      const ackDisabled = cfg?.ackDisabled ?? false;
-      const initMessageDisabled = cfg?.initMessageDisabled ?? false;
-      const name = agentNames.get(aid);
-      return `
-    <div class="osp-ta-row" data-agent="${escapeHtml(aid)}" style="border:1px solid var(--co-border);border-radius:6px;padding:6px 8px;margin-bottom:6px;">
-      <div style="font-size:11px;color:var(--co-text-strong);margin-bottom:4px;">${name ? `${escapeHtml(name)} <span style="color:var(--co-text-muted);">(${escapeHtml(aid)})</span>` : escapeHtml(aid)}</div>
-      <input class="osp-ta-thread" type="text" value="${threadVal}" placeholder="Teams thread link (required to enable)" style="width:100%;padding:5px 7px;margin-bottom:5px;background:var(--co-bg-inset);border:1px solid var(--co-border);border-radius:5px;color:var(--co-text-secondary);font-family:inherit;font-size:10px;box-sizing:border-box;" />
-      <div style="display:flex;gap:6px;align-items:center;">
-        <input class="osp-ta-keywords" type="text" value="${kwVal}" placeholder="keywords, comma-separated" style="flex:1;padding:5px 7px;background:var(--co-bg-inset);border:1px solid var(--co-border);border-radius:5px;color:var(--co-text-secondary);font-family:inherit;font-size:10px;box-sizing:border-box;" />
-        <label style="font-size:10px;color:var(--co-text-secondary);display:flex;gap:3px;align-items:center;white-space:nowrap;"><input class="osp-ta-gating" type="checkbox"${gating ? ' checked' : ''} /> gate</label>
-        <label style="font-size:10px;color:var(--co-text-secondary);display:flex;gap:3px;align-items:center;white-space:nowrap;"><input class="osp-ta-ack-disabled" type="checkbox"${ackDisabled ? ' checked' : ''} /> no ack</label>
-        <label style="font-size:10px;color:var(--co-text-secondary);display:flex;gap:3px;align-items:center;white-space:nowrap;"><input class="osp-ta-init-disabled" type="checkbox"${initMessageDisabled ? ' checked' : ''} /> no init</label>
-      </div>
-    </div>`;
-    })
-    .join('');
+  const configuredListenerCount = listenerAgentIds.filter((aid) => !!existingTeamsAgents[aid]?.threadUrl?.trim()).length;
 
   popover.innerHTML = `
     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
@@ -1573,12 +1554,13 @@ function showOfficeSettingsPopover(officeId: string, anchorEl: HTMLElement) {
         color: var(--co-text-secondary); font-family: inherit; font-size: 11px; box-sizing: border-box;
       " />
     </div>
-    <label style="display: flex; align-items: center; gap: 6px; margin-bottom: 8px; color: var(--co-text-secondary); font-size: 11px;">
+    <label style="display: flex; align-items: center; gap: 6px; margin-bottom: 8px; color: var(--co-text-secondary); font-size: 11px; cursor: pointer;">
       <input class="osp-teams-listener" type="checkbox"${office.config.teamsListener ? ' checked' : ''} />
-      Teams listener office <span style="color:var(--co-text-muted);">(agents bind existing threads + keyword routing)</span>
+      Teams listener office <span style="color:var(--co-text-muted);">(existing threads + keyword routing)</span>
     </label>
-    <div class="osp-ta-list" style="max-height: 220px; overflow: auto; margin-bottom: 12px;">
-      ${teamsAgentRows || '<div style="font-size:10px;color:var(--co-text-muted);">No agents seated yet.</div>'}
+    <div class="osp-listener-actions" style="display: ${office.config.teamsListener ? 'flex' : 'none'}; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 14px; padding: 8px 10px; background: var(--co-bg-raised); border: 1px solid var(--co-border); border-radius: 6px;">
+      <span style="font-size: 11px; color: var(--co-text-muted);">${configuredListenerCount} of ${listenerAgentIds.length} agent${listenerAgentIds.length === 1 ? '' : 's'} configured</span>
+      <button type="button" class="osp-open-listeners ui-btn ui-btn--teams">Configure Listeners…</button>
     </div>
     <div style="display: flex; gap: 8px; justify-content: flex-end;">
       ${canDelete ? `<button class="osp-delete ui-btn ui-btn--danger" style="margin-right: auto;">Delete</button>` : ''}
@@ -1601,7 +1583,18 @@ function showOfficeSettingsPopover(officeId: string, anchorEl: HTMLElement) {
   const teamsMentionTypeInput = popover.querySelector('.osp-teams-mention-type') as HTMLSelectElement;
   const teamsMentionValueInput = popover.querySelector('.osp-teams-mention-value') as HTMLInputElement;
 
-  popover.querySelector('.osp-close')?.addEventListener('click', closeOfficePopover);
+  const listenerCheckbox = popover.querySelector('.osp-teams-listener') as HTMLInputElement | null;
+  const listenerActions = popover.querySelector('.osp-listener-actions') as HTMLElement | null;
+  listenerCheckbox?.addEventListener('change', () => {
+    if (listenerActions) listenerActions.style.display = listenerCheckbox.checked ? 'flex' : 'none';
+  });
+  popover.querySelector('.osp-open-listeners')?.addEventListener('click', () => {
+    const latest = officeManager.getOffice(officeId)?.config;
+    closeOfficePopover(true);
+    if (latest) officeListenerOverlay.open(latest);
+  });
+
+  popover.querySelector('.osp-close')?.addEventListener('click', () => closeOfficePopover());
 
   popover.querySelector('.osp-save')?.addEventListener('click', () => {
     const newName = nameInput.value.trim();
@@ -1615,23 +1608,9 @@ function showOfficeSettingsPopover(officeId: string, anchorEl: HTMLElement) {
       teamsMentionType: teamsMentionTypeInput.value as 'user' | 'tag' | 'none',
       teamsMentionValue: teamsMentionValueInput.value.trim(),
     });
-    // Listener office (spec 023): persist the listener flag + per-agent thread/keyword config.
-    const listenerChecked = (popover.querySelector('.osp-teams-listener') as HTMLInputElement | null)?.checked ?? false;
-    const teamsAgents: Record<string, TeamsAgentConfig> = {};
-    for (const row of Array.from(popover.querySelectorAll('.osp-ta-row')) as HTMLElement[]) {
-      const aid = row.getAttribute('data-agent');
-      if (!aid) continue;
-      const threadUrl = (row.querySelector('.osp-ta-thread') as HTMLInputElement | null)?.value.trim() ?? '';
-      const kwRaw = (row.querySelector('.osp-ta-keywords') as HTMLInputElement | null)?.value ?? '';
-      const keywords = kwRaw.split(',').map((k) => k.trim()).filter(Boolean);
-      const keywordGatingEnabled = (row.querySelector('.osp-ta-gating') as HTMLInputElement | null)?.checked ?? false;
-      const ackDisabled = (row.querySelector('.osp-ta-ack-disabled') as HTMLInputElement | null)?.checked ?? false;
-      const initMessageDisabled = (row.querySelector('.osp-ta-init-disabled') as HTMLInputElement | null)?.checked ?? false;
-      if (threadUrl || keywords.length > 0 || keywordGatingEnabled || ackDisabled || initMessageDisabled) {
-        teamsAgents[aid] = { threadUrl, keywords, keywordGatingEnabled, ackDisabled, initMessageDisabled };
-      }
-    }
-    officeManager.updateOffice(officeId, { teamsListener: listenerChecked, teamsAgents });
+    // Listener office (spec 023): persist the listener flag (per-agent rows are edited in OfficeListenerOverlay).
+    const listenerChecked = listenerCheckbox?.checked ?? false;
+    officeManager.updateOffice(officeId, { teamsListener: listenerChecked });
     renderOfficeTabs();
     updateTerminalContent();
     closeOfficePopover();
@@ -2259,6 +2238,16 @@ const teamsSettingsOverlay = new TeamsSettingsOverlay({
   onOpen: () => { phaserGameRef?.events.emit('settings:open'); },
   onClose: () => { phaserGameRef?.events.emit('settings:close'); },
   onSaved: () => { void refreshTeamsDashboardState(); },
+});
+
+const officeListenerOverlay = new OfficeListenerOverlay({
+  onOpen: () => { phaserGameRef?.events.emit('settings:open'); },
+  onClose: () => { phaserGameRef?.events.emit('settings:close'); },
+  onSaved: (officeId, teamsAgents) => {
+    officeManager.updateOffice(officeId, { teamsListener: true, teamsAgents });
+    renderOfficeTabs();
+    updateTerminalContent();
+  },
 });
 
 const settingsPanel = new SettingsPanel(
