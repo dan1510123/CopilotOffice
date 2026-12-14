@@ -19,7 +19,7 @@ export class TerminalRelay {
    * server→main copilot/terminal events without going through the renderer.
    * Emits: 'copilot-event' (agentId, event), 'copilot-turn-start' (agentId),
    * 'copilot-turn-end' (agentId), 'copilot-tool-start' (agentId, toolName, toolId, status),
-   * 'copilot-ask-user' (agentId, toolId, requestId, question, options, freeform),
+   * 'copilot-ask-user' (agentId, toolId, requestId, question, options, freeform, officeId),
    * 'session-meta-updated' (agentId, meta, officeId?), 'terminal-exit' (agentId, exitCode).
    * Accepts (via mainSubmitAnswer): 'submit-answer' (officeId, agentId, requestId?, answer, wasFreeform).
    */
@@ -489,7 +489,7 @@ export class TerminalRelay {
         this.mainEvents.emit('copilot-tool-start', msg.agentId, msg.toolName, msg.toolId, msg.status);
         break;
       case 'copilot-ask-user':
-        this.mainEvents.emit('copilot-ask-user', msg.agentId, msg.toolId, msg.requestId, msg.question, msg.options, msg.freeform);
+        this.mainEvents.emit('copilot-ask-user', msg.agentId, msg.toolId, msg.requestId, msg.question, msg.options, msg.freeform, msg.officeId);
         break;
       case 'copilot-ask-user-complete':
         this.mainEvents.emit('copilot-ask-user-complete', msg.agentId, msg.requestId);
@@ -529,10 +529,10 @@ export class TerminalRelay {
         if (!msg.mainOnly) win.webContents.send('copilot-event', msg.agentId, msg.event);
         break;
       case 'copilot-tool-start':
-        win.webContents.send('copilot-tool-start', msg.agentId, msg.toolName, msg.toolId, msg.status);
+        win.webContents.send('copilot-tool-start', msg.agentId, msg.toolName, msg.toolId, msg.status, msg.officeId);
         break;
       case 'copilot-ask-user':
-        win.webContents.send('copilot-ask-user', msg.agentId, msg.toolId, msg.requestId, msg.question, msg.options, msg.freeform);
+        win.webContents.send('copilot-ask-user', msg.agentId, msg.toolId, msg.requestId, msg.question, msg.options, msg.freeform, msg.officeId);
         break;
       case 'copilot-ask-user-complete':
         win.webContents.send('copilot-ask-user-complete', msg.agentId, msg.requestId);
@@ -544,13 +544,13 @@ export class TerminalRelay {
         win.webContents.send('copilot-elicitation-complete', msg.agentId, msg.requestId, msg.action);
         break;
       case 'copilot-tool-complete':
-        win.webContents.send('copilot-tool-complete', msg.agentId, msg.toolId, msg.success);
+        win.webContents.send('copilot-tool-complete', msg.agentId, msg.toolId, msg.success, msg.officeId);
         break;
       case 'copilot-turn-end':
         win.webContents.send('copilot-turn-end', msg.agentId, msg.officeId);
         break;
       case 'copilot-turn-start':
-        win.webContents.send('copilot-turn-start', msg.agentId);
+        win.webContents.send('copilot-turn-start', msg.agentId, msg.officeId);
         break;
       case 'copilot-user-message':
         win.webContents.send('copilot-user-message', msg.agentId, msg.text);

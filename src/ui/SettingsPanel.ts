@@ -566,7 +566,7 @@ export class SettingsPanel {
 
     // Test button
     panel.querySelector('#settings-notif-test-btn')?.addEventListener('click', () => {
-      this.notificationService.notify('test', 'turnEnd', undefined, null);
+      this.notificationService.preview();
     });
 
     // Save button

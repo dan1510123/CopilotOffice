@@ -20,6 +20,9 @@ import { ToastNotificationManager } from './ui/ToastNotification';
 import { showClipboardToast } from './ui/clipboardToast';
 import { beginOtherTitleEditOnPointerDown, replaceWithSessionTitleInput } from './ui/sessionTitleEditor';
 import { NotificationService } from './ui/NotificationService';
+import { NotificationNavigator } from './ui/NotificationNavigator';
+import { buildAgentCatalog } from './office/agentCatalog';
+import type { NotificationTarget } from './util/notificationTarget';
 import { SettingsPanel } from './ui/SettingsPanel';
 import { TeamsSettingsOverlay } from './ui/TeamsSettingsOverlay';
 import { OfficeListenerOverlay } from './ui/OfficeListenerOverlay';
@@ -120,8 +123,8 @@ function sortAgentsByMode(
   });
 }
 
-function getCurrentAgentTools(): Map<string, ToolEntry[]> {
-  return officeManager.currentOffice?.agentTools || new Map();
+function getCurrentAgentTools(officeId = officeManager.currentOfficeId): Map<string, ToolEntry[]> {
+  return (officeId ? officeManager.getOffice(officeId)?.agentTools : undefined) || new Map();
 }
 
 function syncActiveRosterForCurrentOffice(): void {
@@ -2206,32 +2209,68 @@ const autoStartCoordinator = new AutoStartCoordinator({
 // T503/T504: expose for UI handleNewSession delegation.
 setAutoStartCoordinator(autoStartCoordinator);
 
+function getNotificationAgent(officeId: string, agentId: string) {
+  const office = officeManager.getOffice(officeId);
+  return office && buildAgentCatalog([office.config])
+    .find(agent => agent.agentId === agentId && agent.source !== 'reserve')?.config;
+}
+
+const notificationNavigator = new NotificationNavigator({
+  validate: ({ officeId, agentId }) => {
+    const office = officeManager.getOffice(officeId);
+    if (!office) throw new Error('The notification office no longer exists.');
+    if (!getNotificationAgent(officeId, agentId)) throw new Error('The notification agent no longer exists in that office.');
+    if (appMode === 'game' && getLayout(office.config.layout).behaviors.restrictsInteractionToArchitect &&
+        agentId !== ARCHITECT_AGENT_ID) {
+      throw new Error('This agent terminal is not available in the current game layout.');
+    }
+  },
+  canNavigate: () => {
+    if (settingsPanel.isOpen() || teamsSettingsOverlay.isOpen() || spriteCustomizerPanel.isOpen()) return false;
+    if (appMode === 'serious') return true;
+    if (!phaserGameRef || phaserGameRef.registry.get('animating')) return false;
+    const scene = phaserGameRef.scene.getScene('OfficeScene');
+    return scene instanceof OfficeScene && scene.getOfficeShortcutFocus() !== null;
+  },
+  currentOfficeId: () => officeManager.currentOfficeId,
+  switchOffice: switchToOffice,
+  openTerminal: openAgentTerminal,
+  acknowledge: ({ officeId, agentId }) => {
+    officeManager.clearUnread(officeId, agentId);
+    updateTerminalContent();
+  },
+  onError: error => {
+    console.error('[Notifications] Could not open notification target:', error);
+    showClipboardToast(error instanceof Error ? error.message : 'Could not open notification terminal', 'error');
+  },
+});
+
 const notificationService = new NotificationService(
   toastManager,
-  (agentId) => {
-    const agent = getAgentConfig(agentId);
+  (agentId, officeId) => {
+    const agent = getNotificationAgent(officeId, agentId);
     if (!agent) return undefined;
     return { name: agent.name, color: agent.color };
   },
-  (agentId) => {
-    selectedAgentId = agentId;
-    const oId = officeManager.currentOfficeId;
-    if (oId) officeManager.clearUnread(oId, agentId);
-    updateTerminalContent();
-    void openAgentTerminal(agentId);
-  },
+  target => { void notificationNavigator.activate(target); },
 );
 
+const removeNativeNotificationClick = window.copilotBridge?.onNativeNotificationClick?.(
+  target => { void notificationNavigator.activate(target); },
+);
+window.addEventListener('beforeunload', () => removeNativeNotificationClick?.(), { once: true });
+
 /** Send a notification (also increments unread count). */
-function notifyAgent(agentId: string, eventType: import('./config/notifications').NotificationEventType, context?: { toolName?: string }) {
-  const officeId = officeManager.currentOfficeId;
-  if (officeId) {
-    // Build a short label for the unread badge
-    const agent = getAgentConfig(agentId);
-    const label = agent ? agent.name : agentId;
-    officeManager.incrementUnread(officeId, agentId, label);
+function notifyAgent(officeId: string, agentId: string, eventType: import('./config/notifications').NotificationEventType, context?: { toolName?: string }) {
+  const agent = getNotificationAgent(officeId, agentId);
+  if (!agent) {
+    console.warn('[Notifications] Ignoring event for missing office agent', { officeId, agentId });
+    return;
   }
-  notificationService.notify(agentId, eventType, context, selectedAgentId);
+  officeManager.incrementUnread(officeId, agentId, agent.name);
+  const selectedTarget: NotificationTarget | null = selectedAgentId && officeManager.currentOfficeId
+    ? { officeId: officeManager.currentOfficeId, agentId: selectedAgentId } : null;
+  notificationService.notify({ officeId, agentId }, eventType, context, selectedTarget);
 }
 
 
@@ -3404,10 +3443,11 @@ if (window.copilotBridge) {
   // Sync the persisted additional-parameters string for the same reason.
   window.copilotBridge.setAdditionalParams?.(getActiveAdditionalParams());
 
-  window.copilotBridge.onCopilotToolStart((agentId, toolName, toolId, status) => {
+  window.copilotBridge.onCopilotToolStart((agentId, toolName, toolId, status, eventOfficeId) => {
     console.log(`[Office] Tool start: ${agentId} - ${toolName} - ${status}`);
 
-    const officeId = officeManager.currentOfficeId;
+    const officeId = eventOfficeId;
+    if (!officeId) console.warn('[Notifications] Tool start missing office identity', { agentId });
     if (!officeId) return;
 
     // Guard: ignore events while agent is still starting (stale events from startup)
@@ -3417,7 +3457,7 @@ if (window.copilotBridge) {
       return;
     }
 
-    const agentTools = getCurrentAgentTools();
+    const agentTools = getCurrentAgentTools(officeId);
 
     if (!agentTools.has(agentId)) {
       agentTools.set(agentId, []);
@@ -3445,11 +3485,11 @@ if (window.copilotBridge) {
     if (isAskUserTool(toolName, status)) {
       officeManager.setAgentWaiting(officeId, agentId, 'ask_user');
       console.log(`[Office] Status: ${agentId} → waiting (ask_user)`);
-      notifyAgent(agentId, 'askUser');
+      notifyAgent(officeId, agentId, 'askUser');
     } else {
       officeManager.setAgentThinking(officeId, agentId, `${toolName}`, 'tool_start');
       console.log(`[Office] Status: ${agentId} → thinking (${toolName})`);
-      notifyAgent(agentId, 'toolStart', { toolName });
+      notifyAgent(officeId, agentId, 'toolStart', { toolName });
     }
 
     phaserGameRef?.events.emit('agent:tool:start', agentId, toolName, status);
@@ -3458,15 +3498,16 @@ if (window.copilotBridge) {
     updateStatusBar();
   });
 
-  window.copilotBridge.onCopilotToolComplete((agentId, toolId, _success) => {
+  window.copilotBridge.onCopilotToolComplete((agentId, toolId, _success, eventOfficeId) => {
     console.log(`[Office] Tool complete: ${agentId} - ${toolId}`);
     // Drop any captured ask_user for this agent once its interaction resolves
     // (toolId-guarded so a stale completion can't wipe a newer question).
     clearPendingAskUser(agentId, toolId);
 
-    const officeId = officeManager.currentOfficeId;
+    const officeId = eventOfficeId;
+    if (!officeId) console.warn('[Notifications] Tool completion missing office identity', { agentId });
     if (!officeId) return;
-    const agentTools = getCurrentAgentTools();
+    const agentTools = getCurrentAgentTools(officeId);
 
     const tools = agentTools.get(agentId);
     if (tools) {
@@ -3485,7 +3526,7 @@ if (window.copilotBridge) {
       // Track last completed action + recent actions history
       officeManager.setLastCompletedAction(officeId, agentId, completedToolName);
       officeManager.pushRecentAction(officeId, agentId, completedToolName, 'completed');
-      notifyAgent(agentId, 'toolComplete', { toolName: completedToolName });
+      notifyAgent(officeId, agentId, 'toolComplete', { toolName: completedToolName });
 
       // Update status based on remaining tools. Uses `nextSubStateAfterToolComplete`
       // to centralize the ask_user race-guard — see src/util/toolStatus.ts.
@@ -3514,7 +3555,11 @@ if (window.copilotBridge) {
   // spec 017: capture the REAL ask_user question + options so the orchestrator can
   // report the actual question (US3) and answer it via the submit-answer channel
   // with the correct wasFreeform flag (US4). Fires for both node-pty and SDK backends.
-  window.copilotBridge.onCopilotAskUser((agentId, toolId, requestId, question, options, freeform) => {
+  window.copilotBridge.onCopilotAskUser((agentId, toolId, requestId, question, options, freeform, officeId) => {
+    if (!officeId) {
+      console.warn('[Notifications] Question missing office identity', { agentId });
+      return;
+    }
     setPendingAskUser(agentId, {
       toolId,
       requestId,
@@ -3524,15 +3569,15 @@ if (window.copilotBridge) {
     });
     // Also seed the captured question into the status task-summary so any surface
     // reading status (dashboards, awaiting list) shows the real question text.
-    const officeId = officeManager.currentOfficeId;
-    if (officeId && question?.trim()) {
+    if (question?.trim()) {
       officeManager.setTaskSummary(officeId, agentId, question.trim());
     }
   });
 
   window.copilotBridge.onCopilotTurnEnd((agentId, eventOfficeId) => {
     console.log(`[Office] Turn end: ${agentId}`);
-    const officeId = eventOfficeId ?? officeManager.currentOfficeId;
+    const officeId = eventOfficeId;
+    if (!officeId) console.warn('[Notifications] Turn end missing office identity', { agentId });
     if (officeId) {
       // FR-002 guard: a stray turn_end while the agent is still initializing must
       // not settle it to "done" — it hasn't produced a response yet. Startup
@@ -3542,7 +3587,7 @@ if (window.copilotBridge) {
         console.log(`[Office] Ignoring turn_end for ${agentId} — still in starting state`);
         return;
       }
-      const agentTools = getCurrentAgentTools();
+      const agentTools = getCurrentAgentTools(officeId);
       const activeTools = agentTools.get(agentId) || [];
       const waitingToolActive = activeTools.some(t => isAskUserTool(t.name, t.status));
       // Keep unresolved questions correlated until their matching completion arrives.
@@ -3556,16 +3601,17 @@ if (window.copilotBridge) {
         // Turn finished and no wait tool active: mark response done until user acknowledges.
         officeManager.setAgentDonePendingAck(officeId, agentId, 'turn_end');
       }
-      notifyAgent(agentId, 'turnEnd');
+      notifyAgent(officeId, agentId, 'turnEnd');
     }
     phaserGameRef?.events.emit('agent:status:changed', agentId);
     updateTerminalContent();
     updateStatusBar();
   });
 
-  window.copilotBridge.onCopilotTurnStart((agentId) => {
+  window.copilotBridge.onCopilotTurnStart((agentId, eventOfficeId) => {
     console.log(`[Office] Turn start: ${agentId}`);
-    const officeId = officeManager.currentOfficeId;
+    const officeId = eventOfficeId;
+    if (!officeId) console.warn('[Notifications] Turn start missing office identity', { agentId });
     if (!officeId) return;
     // Guard: ignore events while agent is still starting
     const current = officeManager.getAgentStatus(officeId, agentId);
@@ -3579,7 +3625,7 @@ if (window.copilotBridge) {
     recordAgentActivity(officeId, agentId);
     officeManager.setAgentThinking(officeId, agentId, 'Processing...');
     console.log(`[Office] Status: ${agentId} → thinking (turn start)`);
-    notifyAgent(agentId, 'turnStart');
+    notifyAgent(officeId, agentId, 'turnStart');
     phaserGameRef?.events.emit('agent:status:changed', agentId);
     updateTerminalContent();
     updateStatusBar();
@@ -3701,9 +3747,10 @@ if (window.copilotBridge) {
 
   window.copilotBridge.onTerminalPreloadStatus((agentId, status, eventOfficeId) => {
     console.log(`[Office] Preload status for ${agentId}: ${status}`);
-    agentPreloadStatus.set(agentId, status);
+    if (eventOfficeId === officeManager.currentOfficeId) agentPreloadStatus.set(agentId, status);
 
-    const officeId = eventOfficeId ?? officeManager.currentOfficeId;
+    const officeId = eventOfficeId;
+    if (!officeId) console.warn('[Notifications] Preload event missing office identity', { agentId });
     if (officeId) {
       const current = officeManager.getAgentStatus(officeId, agentId);
       if (status === 'preloading') {
@@ -3716,19 +3763,19 @@ if (window.copilotBridge) {
         // A Teams-bound agent that just became ready can now be re-onlined — poke
         // the service so it posts the thread "reconnected" notice only once the
         // agent is actually up (not merely because its session id was persisted).
-        if (teamsFeatureEnabled && teamsBoundAgentIds.has(agentId)) {
+        if (officeId === officeManager.currentOfficeId && teamsFeatureEnabled && teamsBoundAgentIds.has(agentId)) {
           scheduleTeamsReconcile();
         }
         // Clear any stale tool state accumulated from historical events during startup
-        const agentTools = getCurrentAgentTools();
+        const agentTools = getCurrentAgentTools(officeId);
         if (agentTools.has(agentId)) {
           agentTools.set(agentId, []);
         }
-        notifyAgent(agentId, 'sessionReady');
+        notifyAgent(officeId, agentId, 'sessionReady');
       } else if (status === 'failed') {
         console.warn(`[Office] Preload FAILED for ${agentId}`);
         officeManager.setAgentError(officeId, agentId, 'Preload failed', 'preload_failed');
-        notifyAgent(agentId, 'sessionError');
+        notifyAgent(officeId, agentId, 'sessionError');
       }
     }
 

@@ -11,6 +11,7 @@
 
 import { BrowserWindow, clipboard, ipcMain, Notification } from 'electron';
 import type { OfficeFileStore } from './officeFileStore';
+import { isNotificationTarget } from '../src/util/notificationTarget';
 
 export interface NonTerminalIpcHooks {
   /** Returns the current main window (used to bring it to front on notification click). */
@@ -33,15 +34,30 @@ export function registerNonTerminalIpc(hooks: NonTerminalIpcHooks): void {
     return { success: true };
   });
 
-  ipcMain.handle('show-native-notification', (_event, title: string, body: string) => {
+  ipcMain.handle('show-native-notification', (_event, title: string, body: string, target?: unknown) => {
+    if (target !== undefined && !isNotificationTarget(target)) {
+      console.warn('[Notifications] Invalid native notification target');
+      return { success: false };
+    }
     if (!Notification.isSupported()) return { success: false };
+    const destination = target ? { officeId: target.officeId, agentId: target.agentId } : undefined;
     const notification = new Notification({ title, body });
     notification.on('click', () => {
       // Bring the app window to front when notification is clicked.
       const win = hooks.getMainWindow();
-      if (win) {
+      if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
         if (win.isMinimized()) win.restore();
+        win.show();
         win.focus();
+        if (destination) {
+          if (win.webContents.isLoadingMainFrame()) {
+            console.warn('[Notifications] Cannot activate notification while renderer is reloading', destination);
+          } else {
+            win.webContents.send('native-notification-click', destination);
+          }
+        }
+      } else {
+        console.warn('[Notifications] Cannot activate notification: main window unavailable');
       }
     });
     notification.show();
