@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { defaultDashboard } from '../../../src/layouts/default/DefaultDashboard';
+import { drawPixelHeadsetOverlay } from '../../../src/layouts/teamsThreadIndicator';
+import { fleetDashboard } from '../../../src/layouts/fleet/FleetDashboard';
 import { defaultClickHandler } from '../../../src/layouts/default/DefaultClickHandler';
 import { AgentConfig } from '../../../src/config/agents';
 import { OfficeManager, type AgentStatus, type OfficeData } from '../../../src/office/officeManager';
@@ -44,6 +46,35 @@ function ctx(meta: Record<string, { title: string; sessionId?: string }>): Dashb
 }
 
 describe('DefaultDashboard — partial refresh (renderDynamicRegions)', () => {
+  it('shows thread connection and pause state consistently in full and partial renders', () => {
+    const context = ctx({});
+    context.teamsEnabled = true;
+    context.teamsOnlineAgentIds = new Set(['a1']);
+    context.teamsBoundAgentIds = new Set(['a1']);
+    document.body.innerHTML = defaultDashboard.renderCards(context);
+    expect(document.querySelector('[data-teams-thread-agent="a1"]')?.textContent).toContain('Teams thread connected');
+
+    context.teamsHealthByAgent = new Map([['a1', 'error']]);
+    expect(defaultDashboard.renderCards(context)).toContain('Teams thread reconnecting');
+    expect(defaultDashboard.renderDynamicRegions!(context)!.find((r) => r.selector === '[data-teams-thread-agent="a1"]')?.html).toContain('Teams thread reconnecting');
+    context.teamsHealthByAgent.clear();
+    context.teamsOnlineAgentIds.clear();
+    context.teamsPaused = true;
+    const region = defaultDashboard.renderDynamicRegions!(context)!.find((r) => r.selector === '[data-teams-thread-agent="a1"]');
+    expect(region?.html).toContain('Teams thread paused');
+    expect(defaultDashboard.renderCards(context)).toContain(region!.html);
+
+    context.teamsPaused = false;
+    expect(defaultDashboard.renderDynamicRegions!(context)!.find((r) => r.selector === '[data-teams-thread-agent="a1"]')?.html).toBe('');
+    context.teamsOnlineAgentIds.add('a1');
+    context.teamsPaused = true;
+    context.office!.config.teamsListener = true;
+    expect(defaultDashboard.renderCards(context)).toContain('Teams thread connected');
+    expect(defaultDashboard.renderCards(context)).not.toContain('Teams thread paused');
+    expect(fleetDashboard.renderCards(context)).toContain('Teams thread connected');
+    context.teamsEnabled = false;
+    expect(defaultDashboard.renderCards(context)).not.toContain('Teams thread connected');
+  });
   it('keeps compact voice controls outside the session action row and gates inactive agents', () => {
     const context = ctx({});
     document.body.innerHTML = defaultDashboard.renderCards(context);
@@ -478,5 +509,96 @@ describe('DefaultDashboard — user flag (Needs attention) marker', () => {
     const statusPanel = regions.find((r) => r.selector === '[data-status-panel-agent="a1"]');
     expect(banner?.html).toContain('FLAGGED · NEEDS ATTENTION');
     expect(statusPanel?.html).toContain('>Flagged</span>');
+  });
+
+  it('labels offline Teams button "Teams Listen" only for agents configured with a listener thread', () => {
+    const configured = flagCtx(false);
+    configured.teamsEnabled = true;
+    configured.office = {
+      ...configured.office,
+      config: {
+        ...configured.office!.config,
+        teamsListener: true,
+        teamsAgents: {
+          a1: {
+            threadUrl: 'https://teams.microsoft.com/l/message/19%3Aabc%40thread.tacv2/root?groupId=team-1',
+            keywords: [],
+            keywordGatingEnabled: false,
+            ackDisabled: false,
+          },
+        },
+      },
+    } as unknown as OfficeData;
+    expect(defaultDashboard.renderCards(configured)).toContain('Teams Listen');
+    expect(defaultDashboard.renderCards(configured)).not.toContain('Teams Remote');
+
+    configured.teamsOnlineAgentIds = new Set(['a1']);
+    expect(defaultDashboard.renderCards(configured)).toContain('Teams Listening');
+    expect(defaultDashboard.renderCards(configured)).not.toContain('Teams Online');
+    expect(defaultDashboard.renderCards(configured)).toContain('Teams thread connected');
+
+    // Channel-wide listener shows "Teams channel connected" / "Teams channel reconnecting".
+    configured.office!.config.teamsAgents!.a1.threadUrl =
+      'https://teams.microsoft.com/l/channel/19%3Aabc%40thread.tacv2/General?groupId=team-1';
+    expect(defaultDashboard.renderCards(configured)).toContain('Teams channel connected');
+    configured.teamsHealthByAgent = new Map([['a1', 'disconnected']]);
+    expect(defaultDashboard.renderCards(configured)).toContain('Teams channel reconnecting');
+    configured.teamsHealthByAgent = undefined;
+
+    const unconfigured = flagCtx(false);
+    unconfigured.teamsEnabled = true;
+    unconfigured.office = {
+      ...unconfigured.office,
+      config: { ...unconfigured.office!.config, teamsListener: true, teamsAgents: {} },
+    } as unknown as OfficeData;
+    expect(defaultDashboard.renderCards(unconfigured)).toContain('Teams Remote');
+    expect(defaultDashboard.renderCards(unconfigured)).not.toContain('Teams Listen');
+  });
+
+  it('renders the listening avatar pip + dynamic region only for online listener-office agents and draws the pixel headset overlay', () => {
+    const ctx = flagCtx(false);
+    ctx.teamsEnabled = true;
+    ctx.office = {
+      ...ctx.office,
+      config: { ...ctx.office!.config, teamsListener: true },
+    } as unknown as OfficeData;
+
+    // Offline listener agent -> no pip
+    expect(defaultDashboard.renderCards(ctx)).not.toContain('class="teams-listener-pip"');
+
+    // Online connected listener agent -> connected pip
+    ctx.teamsOnlineAgentIds = new Set(['a1']);
+    ctx.teamsHealthByAgent = new Map([['a1', 'connected']]);
+    const connectedHtml = defaultDashboard.renderCards(ctx);
+    expect(connectedHtml).toContain('class="teams-listener-pip"');
+    expect(connectedHtml).toContain('data-listener-state="connected"');
+
+    // Reconnecting -> dynamic region updates pip to reconnecting
+    ctx.teamsHealthByAgent = new Map([['a1', 'error']]);
+    const regions = defaultDashboard.renderDynamicRegions!(ctx)!;
+    const pipRegion = regions.find((r) => r.selector === '[data-teams-listener-pip-agent="a1"]');
+    expect(pipRegion?.html).toContain('data-listener-state="reconnecting"');
+
+    // Non-listener office -> no pip even when online
+    ctx.office = {
+      ...ctx.office,
+      config: { ...ctx.office!.config, teamsListener: false },
+    } as unknown as OfficeData;
+    expect(defaultDashboard.renderCards(ctx)).not.toContain('class="teams-listener-pip"');
+
+    // Pixel headset overlay draws headband/cups + state LED color
+    const fills: string[] = [];
+    const fakeCtx = {
+      set fillStyle(v: string) { fills.push(v); },
+      fillRect: vi.fn(),
+    } as unknown as CanvasRenderingContext2D;
+    drawPixelHeadsetOverlay(fakeCtx, null);
+    expect(fakeCtx.fillRect).not.toHaveBeenCalled();
+    drawPixelHeadsetOverlay(fakeCtx, 'connected');
+    expect(fills).toContain('#2dd4bf');
+    expect(fakeCtx.fillRect).toHaveBeenCalled();
+    fills.length = 0;
+    drawPixelHeadsetOverlay(fakeCtx, 'reconnecting');
+    expect(fills).toContain('#f59e0b');
   });
 });

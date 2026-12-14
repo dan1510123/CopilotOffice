@@ -21,7 +21,7 @@
 
 import type { AgentConfig } from '../config/agents';
 import { generateRandomOfficeAgents } from '../config/agents';
-import type { OfficeConfig, OfficeLayout, PersistedAgentReview, SeatedAgent } from './officeManager';
+import type { OfficeConfig, OfficeLayout, PersistedAgentReview, SeatedAgent, TeamsAgentConfig } from './officeManager';
 
 /**
  * Normalize a working-directory string captured from user input.
@@ -257,6 +257,27 @@ export function deserializeOffices(stored: string | null): NormalizedOfficeState
     }
     if (cfg.teamsMentionValue !== undefined) {
       normalized.teamsMentionValue = cfg.teamsMentionValue as string;
+    }
+    // Listener office (spec 023): carry the listener flag + per-agent thread/keyword config.
+    if (cfg.teamsListener !== undefined) {
+      normalized.teamsListener = cfg.teamsListener === true;
+    }
+    if (cfg.teamsAgents !== null && typeof cfg.teamsAgents === 'object') {
+      const rawAgents = cfg.teamsAgents as Record<string, unknown>;
+      const cleanAgents: Record<string, TeamsAgentConfig> = {};
+      for (const key of Object.keys(rawAgents)) {
+        const entry = rawAgents[key];
+        if (!entry || typeof entry !== 'object') continue;
+        const a = entry as Record<string, unknown>;
+        cleanAgents[key] = {
+          threadUrl: typeof a.threadUrl === 'string' ? a.threadUrl : '',
+          keywords: Array.isArray(a.keywords) ? a.keywords.filter((k): k is string => typeof k === 'string') : [],
+          keywordGatingEnabled: a.keywordGatingEnabled === true,
+          ackDisabled: a.ackDisabled === true,
+          initMessageDisabled: a.initMessageDisabled === true,
+        };
+      }
+      if (Object.keys(cleanAgents).length > 0) normalized.teamsAgents = cleanAgents;
     }
     // Carry + validate persisted Done/Waiting review markers (survive restart).
     if (cfg.pendingReviews !== null && typeof cfg.pendingReviews === 'object') {

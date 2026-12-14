@@ -6,7 +6,9 @@ import { BootScene } from './scenes/BootScene';
 import { OfficeScene } from './scenes/OfficeScene';
 import { MeetingScene } from './scenes/MeetingScene';
 import { OfficeShortcutListener } from './input/OfficeShortcutListener';
-import { officeManager, OfficeLayout, OfficeData } from './office/officeManager';
+import { officeManager, OfficeLayout, OfficeData, type TeamsAgentConfig } from './office/officeManager';
+import { buildAgentCatalog } from './office/agentCatalog';
+import { listenerRegistration } from './office/teamsListenerConfig';
 import { resolveOfficeAgentWorkingDir } from './office/launchWorkingDir';
 import { SessionMetaRefresh } from './office/sessionMetaRefresh';
 import { AGENTS, AgentConfig, swapActiveAgents, restoreSeatedReserveAgents, ARCHITECT_AGENT_ID } from './config/agents';
@@ -20,6 +22,8 @@ import { beginOtherTitleEditOnPointerDown, replaceWithSessionTitleInput } from '
 import { NotificationService } from './ui/NotificationService';
 import { SettingsPanel } from './ui/SettingsPanel';
 import { TeamsSettingsOverlay } from './ui/TeamsSettingsOverlay';
+import { OfficeListenerOverlay } from './ui/OfficeListenerOverlay';
+import { drawPixelHeadsetOverlay, resolveTeamsListenerVisualState } from './layouts/teamsThreadIndicator';
 import { SpriteCustomizerPanel } from './ui/SpriteCustomizerPanel';
 import { OrchestratorPanel } from './ui/OrchestratorPanel';
 import { computeOfficeSummaries, resolveSwitchOffice } from './office/orchestratorOffices';
@@ -1468,13 +1472,15 @@ function showNewOfficeDialog() {
 // ── Per-Office Settings Popover ────────────────────────────────
 let activeOfficePopover: HTMLDivElement | null = null;
 
-function closeOfficePopover() {
+function closeOfficePopover(handoffToModal = false) {
   if (activeOfficePopover) {
     activeOfficePopover.remove();
     activeOfficePopover = null;
     phaserGameRef?.events.emit('settings:close');
-    // Ensure game canvas regains DOM focus
-    phaserGameRef?.events.emit('game:panel:clicked');
+    // Ensure game canvas regains DOM focus unless handing off to another modal
+    if (!handoffToModal) {
+      phaserGameRef?.events.emit('game:panel:clicked');
+    }
   }
 }
 
@@ -1504,6 +1510,15 @@ function showOfficeSettingsPopover(officeId: string, anchorEl: HTMLElement) {
   `;
 
   const escapeHtml = (s: string) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+  // Listener office (spec 023): count configured agents for compact summary in popover.
+  const existingTeamsAgents = office.config.teamsAgents ?? {};
+  const agentCatalog = buildAgentCatalog([office.config]);
+  const seatedIds = agentCatalog
+    .filter((agent) => agent.source === 'idle-seated')
+    .map((agent) => agent.agentId);
+  const listenerAgentIds = Array.from(new Set([...seatedIds, ...Object.keys(existingTeamsAgents)]));
+  const configuredListenerCount = listenerAgentIds.filter((aid) => !!existingTeamsAgents[aid]?.threadUrl?.trim()).length;
 
   popover.innerHTML = `
     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
@@ -1540,6 +1555,14 @@ function showOfficeSettingsPopover(officeId: string, anchorEl: HTMLElement) {
         color: var(--co-text-secondary); font-family: inherit; font-size: 11px; box-sizing: border-box;
       " />
     </div>
+    <label style="display: flex; align-items: center; gap: 6px; margin-bottom: 8px; color: var(--co-text-secondary); font-size: 11px; cursor: pointer;">
+      <input class="osp-teams-listener" type="checkbox"${office.config.teamsListener ? ' checked' : ''} />
+      Teams listener office <span style="color:var(--co-text-muted);">(existing threads + keyword routing)</span>
+    </label>
+    <div class="osp-listener-actions" style="display: ${office.config.teamsListener ? 'flex' : 'none'}; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 14px; padding: 8px 10px; background: var(--co-bg-raised); border: 1px solid var(--co-border); border-radius: 6px;">
+      <span style="font-size: 11px; color: var(--co-text-muted);">${configuredListenerCount} of ${listenerAgentIds.length} agent${listenerAgentIds.length === 1 ? '' : 's'} configured</span>
+      <button type="button" class="osp-open-listeners ui-btn ui-btn--teams">Configure Listeners…</button>
+    </div>
     <div style="display: flex; gap: 8px; justify-content: flex-end;">
       ${canDelete ? `<button class="osp-delete ui-btn ui-btn--danger" style="margin-right: auto;">Delete</button>` : ''}
       <button class="osp-save ui-btn ui-btn--primary">💾 Save</button>
@@ -1561,7 +1584,18 @@ function showOfficeSettingsPopover(officeId: string, anchorEl: HTMLElement) {
   const teamsMentionTypeInput = popover.querySelector('.osp-teams-mention-type') as HTMLSelectElement;
   const teamsMentionValueInput = popover.querySelector('.osp-teams-mention-value') as HTMLInputElement;
 
-  popover.querySelector('.osp-close')?.addEventListener('click', closeOfficePopover);
+  const listenerCheckbox = popover.querySelector('.osp-teams-listener') as HTMLInputElement | null;
+  const listenerActions = popover.querySelector('.osp-listener-actions') as HTMLElement | null;
+  listenerCheckbox?.addEventListener('change', () => {
+    if (listenerActions) listenerActions.style.display = listenerCheckbox.checked ? 'flex' : 'none';
+  });
+  popover.querySelector('.osp-open-listeners')?.addEventListener('click', () => {
+    const latest = officeManager.getOffice(officeId)?.config;
+    closeOfficePopover(true);
+    if (latest) officeListenerOverlay.open(latest);
+  });
+
+  popover.querySelector('.osp-close')?.addEventListener('click', () => closeOfficePopover());
 
   popover.querySelector('.osp-save')?.addEventListener('click', () => {
     const newName = nameInput.value.trim();
@@ -1575,6 +1609,9 @@ function showOfficeSettingsPopover(officeId: string, anchorEl: HTMLElement) {
       teamsMentionType: teamsMentionTypeInput.value as 'user' | 'tag' | 'none',
       teamsMentionValue: teamsMentionValueInput.value.trim(),
     });
+    // Listener office (spec 023): persist the listener flag (per-agent rows are edited in OfficeListenerOverlay).
+    const listenerChecked = listenerCheckbox?.checked ?? false;
+    officeManager.updateOffice(officeId, { teamsListener: listenerChecked });
     renderOfficeTabs();
     updateTerminalContent();
     closeOfficePopover();
@@ -2204,6 +2241,16 @@ const teamsSettingsOverlay = new TeamsSettingsOverlay({
   onSaved: () => { void refreshTeamsDashboardState(); },
 });
 
+const officeListenerOverlay = new OfficeListenerOverlay({
+  onOpen: () => { phaserGameRef?.events.emit('settings:open'); },
+  onClose: () => { phaserGameRef?.events.emit('settings:close'); },
+  onSaved: (officeId, teamsAgents) => {
+    officeManager.updateOffice(officeId, { teamsListener: true, teamsAgents });
+    renderOfficeTabs();
+    updateTerminalContent();
+  },
+});
+
 const settingsPanel = new SettingsPanel(
   notificationService,
   {
@@ -2469,6 +2516,7 @@ function registerOrchestratorSpec017Resolvers(): void {
         officeChannelUrl: office?.teamsChannelUrl,
         officeMentionType: office?.teamsMentionType,
         officeMentionValue: office?.teamsMentionValue,
+        ...listenerRegistration(office, agentId),
       });
       return { success: !!res?.success, threadWebUrl: res?.threadWebUrl, error: res?.error };
     },
@@ -2572,6 +2620,7 @@ function registerOrchestratorSpec017Resolvers(): void {
 
 
 let lastTerminalContentHtml = '';
+let overviewHasPartialUpdates = false;
 let lastStatusBarHtml = '';
 let cachedSessionMeta: Record<string, SessionMetaSnapshot> = {};
 const sessionMetaRefresh = new SessionMetaRefresh<Record<string, SessionMetaSnapshot>>();
@@ -2590,6 +2639,7 @@ let activeSessionTitleEditAgentId: string | null = null;
 // are declared earlier, near the other top-of-module render state — see the
 // comment there for why.)
 const teamsOnlineAgentIds = new Set<string>();
+const teamsHealthByAgent = new Map<string, 'connected' | 'disconnected' | 'error'>();
 const teamsPendingActions = new Map<string, 'connecting' | 'disconnecting'>();
 /** All agent ids with a Teams binding (online or pending reconnect) for the current office. */
 const teamsBoundAgentIds = new Set<string>();
@@ -2614,10 +2664,12 @@ async function refreshTeamsDashboardState(): Promise<void> {
     teamsAgentsPaused = !!(statusRes?.success && (statusRes as { agentsPaused?: boolean }).agentsPaused);
     teamsOnlineAgentIds.clear();
     teamsBoundAgentIds.clear();
+    teamsHealthByAgent.clear();
     if (statusRes?.success) {
       for (const b of statusRes.bindings) {
         if (b.officeId !== officeManager.currentOfficeId) continue;
         teamsBoundAgentIds.add(b.agentId);
+        teamsHealthByAgent.set(b.agentId, b.health);
         if (b.online) teamsOnlineAgentIds.add(b.agentId);
       }
     }
@@ -2682,7 +2734,7 @@ async function toggleTeamsRemoteFromOverview(agentId: string): Promise<void> {
   if (teamsPendingActions.has(agentId)) return;
   const officeId = officeManager.currentOfficeId || 'office-0';
   const disconnect = teamsOnlineAgentIds.has(agentId)
-    || (teamsAgentsPaused && teamsBoundAgentIds.has(agentId));
+    || (!officeManager.getOffice(officeId)?.config.teamsListener && teamsAgentsPaused && teamsBoundAgentIds.has(agentId));
   teamsPendingActions.set(agentId, disconnect ? 'disconnecting' : 'connecting');
   updateTerminalContent();
   try {
@@ -2710,6 +2762,7 @@ async function toggleTeamsRemoteFromOverview(agentId: string): Promise<void> {
       officeChannelUrl,
       officeMentionType: office?.teamsMentionType,
       officeMentionValue: office?.teamsMentionValue,
+      ...listenerRegistration(office, agentId),
     });
     if (res?.success) {
       teamsBoundAgentIds.add(agentId);
@@ -2791,18 +2844,19 @@ function updateTerminalContentNow() {
     formatRelativeTime,
     teamsEnabled: teamsFeatureEnabled,
     teamsOnlineAgentIds,
+    teamsHealthByAgent,
     teamsPaused: teamsAgentsPaused,
     teamsBoundAgentIds,
     teamsPendingActions,
     flaggedAgentIds,
   });
 
-  if (html !== lastTerminalContentHtml) {
+  if (html !== lastTerminalContentHtml || overviewHasPartialUpdates) {
     // While a session-title edit is active, avoid the destructive innerHTML swap
     // (it would kill the focused input). Patch only the activity-driven regions
     // in place, leaving the Session Info panel — and its live input — untouched.
-    // We intentionally do NOT update lastTerminalContentHtml here, so a clean
-    // full render happens once editing ends and the cached html differs.
+    // Keep track of partial updates so later changes that return to the cached
+    // HTML still patch the DOM and a full render follows once editing ends.
     if (
       activeSessionTitleEditAgentId &&
       overviewContent.querySelector('.session-title-display input') &&
@@ -2819,6 +2873,7 @@ function updateTerminalContentNow() {
         formatRelativeTime,
         teamsEnabled: teamsFeatureEnabled,
         teamsOnlineAgentIds,
+        teamsHealthByAgent,
         teamsPaused: teamsAgentsPaused,
         teamsBoundAgentIds,
         teamsPendingActions,
@@ -2826,6 +2881,7 @@ function updateTerminalContentNow() {
       });
       if (regions) {
         patchOverviewDynamicRegions(regions);
+        overviewHasPartialUpdates = true;
         drawOverviewSprites();
         if (appMode === 'serious') {
           seriousTerminalController?.refreshCardFromOverview();
@@ -2835,6 +2891,7 @@ function updateTerminalContentNow() {
     }
     lastTerminalContentHtml = html;
     overviewContent.innerHTML = html;
+    overviewHasPartialUpdates = false;
   }
   drawOverviewSprites();
   if (appMode === 'serious') {
@@ -2894,7 +2951,11 @@ function clearOverviewSpriteRetry(): void {
   }
 }
 
-function drawCachedOverviewSprite(canvas: HTMLCanvasElement, textureKey: string): boolean {
+function drawCachedOverviewSprite(
+  canvas: HTMLCanvasElement,
+  textureKey: string,
+  afterDraw?: (ctx: CanvasRenderingContext2D) => void,
+): boolean {
   const dataUrl = overviewSpriteCache[textureKey];
   if (!dataUrl) return false;
 
@@ -2913,10 +2974,11 @@ function drawCachedOverviewSprite(canvas: HTMLCanvasElement, textureKey: string)
     ctx.imageSmoothingEnabled = false;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    afterDraw?.(ctx);
   };
 
   if (!img.complete || img.naturalWidth === 0) {
-    img.onload = () => drawNow();
+    img.addEventListener('load', () => drawNow(), { once: true });
     return true;
   }
 
@@ -2939,17 +3001,21 @@ function updateOverviewSpriteCacheFromCanvas(canvas: HTMLCanvasElement, textureK
   }
 }
 
-function drawTextureToOverviewCanvas(canvas: HTMLCanvasElement, textureKey: string): boolean {
+function drawTextureToOverviewCanvas(
+  canvas: HTMLCanvasElement,
+  textureKey: string,
+  afterDraw?: (ctx: CanvasRenderingContext2D) => void,
+): boolean {
   if (!phaserGameRef) {
-    return drawCachedOverviewSprite(canvas, textureKey);
+    return drawCachedOverviewSprite(canvas, textureKey, afterDraw);
   }
   const texture = phaserGameRef.textures.get(textureKey);
   if (!texture || texture.key === '__MISSING') {
-    return drawCachedOverviewSprite(canvas, textureKey);
+    return drawCachedOverviewSprite(canvas, textureKey, afterDraw);
   }
   const source = texture.getSourceImage() as HTMLImageElement | HTMLCanvasElement | undefined;
   if (!source) {
-    return drawCachedOverviewSprite(canvas, textureKey);
+    return drawCachedOverviewSprite(canvas, textureKey, afterDraw);
   }
 
   const ctx = canvas.getContext('2d');
@@ -2971,6 +3037,7 @@ function drawTextureToOverviewCanvas(canvas: HTMLCanvasElement, textureKey: stri
     ctx.drawImage(source, 0, 0);
   }
   updateOverviewSpriteCacheFromCanvas(canvas, textureKey);
+  afterDraw?.(ctx);
   return true;
 }
 
@@ -3015,11 +3082,30 @@ function drawOverviewSprites(attempt = 0): void {
 
   requestAnimationFrame(() => {
     let missingTexture = false;
+    const currentOffice = officeManager.currentOffice;
 
     for (const agent of getCurrentAgents()) {
       const canvas = document.getElementById(`overview-sprite-${agent.id}`) as HTMLCanvasElement | null;
       if (!canvas) continue;
-      const drawn = drawTextureToOverviewCanvas(canvas, agent.sprite);
+      const listenerState = resolveTeamsListenerVisualState(
+        {
+          teamsEnabled: teamsFeatureEnabled,
+          officeConfig: currentOffice?.config,
+          teamsOnlineAgentIds,
+          teamsHealthByAgent,
+        },
+        agent.id,
+      );
+      const drawn = drawTextureToOverviewCanvas(
+        canvas,
+        agent.sprite,
+        listenerState ? (ctx) => drawPixelHeadsetOverlay(ctx, listenerState) : undefined,
+      );
+      if (listenerState) {
+        canvas.dataset.teamsListenerHeadset = listenerState;
+      } else {
+        delete canvas.dataset.teamsListenerHeadset;
+      }
       if (!drawn) missingTexture = true;
     }
 

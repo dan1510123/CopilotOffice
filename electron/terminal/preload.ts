@@ -292,7 +292,7 @@ contextBridge.exposeInMainWorld('copilotBridge', {
   teamsStatus: (args?: { officeId?: string; agentId?: string }): Promise<{ success: boolean; connected: boolean; bindings: unknown[]; agentsPaused?: boolean }> => {
     return ipcRenderer.invoke('teams:status', args ?? {});
   },
-  teamsRegister: (ctx: { officeId: string; agentId: string; displayName: string; workingDir: string; officeChannelUrl?: string; officeMentionType?: 'user' | 'tag' | 'none'; officeMentionValue?: string }): Promise<{ success: boolean; handle?: string; threadWebUrl?: string; error?: string }> => {
+  teamsRegister: (ctx: { officeId: string; agentId: string; displayName: string; workingDir: string; officeChannelUrl?: string; officeMentionType?: 'user' | 'tag' | 'none'; officeMentionValue?: string; threadUrl?: string; keywords?: string[]; keywordGatingEnabled?: boolean; listener?: boolean; ackDisabled?: boolean; initMessageDisabled?: boolean }): Promise<{ success: boolean; handle?: string; threadWebUrl?: string; error?: string }> => {
     return ipcRenderer.invoke('teams:register', ctx);
   },
   teamsStop: (args: { officeId: string; agentId: string }): Promise<{ success: boolean }> => {
@@ -621,7 +621,7 @@ declare global {
       saveOffices: (data: string) => Promise<{ success: boolean; error?: string }>;
       loadOffices: () => Promise<{ success: boolean; data: string | null; error?: string }>;
       teamsStatus: (args?: { officeId?: string; agentId?: string }) => Promise<{ success: boolean; connected: boolean; bindings: TeamsAgentStatus[]; agentsPaused?: boolean }>;
-      teamsRegister: (ctx: { officeId: string; agentId: string; displayName: string; workingDir: string; officeChannelUrl?: string; officeMentionType?: 'user' | 'tag' | 'none'; officeMentionValue?: string }) => Promise<{ success: boolean; handle?: string; threadWebUrl?: string; error?: string }>;
+      teamsRegister: (ctx: { officeId: string; agentId: string; displayName: string; workingDir: string; officeChannelUrl?: string; officeMentionType?: 'user' | 'tag' | 'none'; officeMentionValue?: string; threadUrl?: string; keywords?: string[]; keywordGatingEnabled?: boolean; listener?: boolean; ackDisabled?: boolean; initMessageDisabled?: boolean }) => Promise<{ success: boolean; handle?: string; threadWebUrl?: string; error?: string }>;
       teamsStop: (args: { officeId: string; agentId: string }) => Promise<{ success: boolean }>;
       teamsRegisterOrchestrator: () => Promise<{ success: boolean; handle?: string; threadWebUrl?: string; error?: string }>;
       teamsStopOrchestrator: () => Promise<{ success: boolean }>;

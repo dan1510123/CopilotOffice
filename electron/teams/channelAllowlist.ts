@@ -1,8 +1,8 @@
 // Outbound channel allowlist (hard gate on where the app may POST).
 //
 // Teams "send" must be restricted to the channels the operator configured: the
-// global default channel (TeamsSettings.defaultChannelUrl) plus any per-office
-// overrides (OfficeConfig.teamsChannelUrl). This is enforced at the GraphSender
+// global default channel, per-office overrides, and configured listener threads.
+// This is enforced at the GraphSender
 // boundary so EVERY outbound path — thread creation, replies, acks, check-ins,
 // offline/orphaned notices, and any future sender — is validated in one place,
 // independent of the calling code. A blocked send throws (callers already handle
@@ -10,10 +10,11 @@
 
 import type { GraphSender, CreateThreadParams, ReplyParams } from './graphClient';
 import { parseChannelLink } from './channelLink';
+import { parseThreadLink } from './threadLink';
 
 /**
- * Build the set of allowed channelIds from the configured deep-link URLs (the
- * global default + per-office overrides). Unparseable/empty URLs are skipped.
+ * Build the set of allowed channelIds from configured channel and listener-thread links.
+ * Unparseable/empty URLs are skipped.
  */
 export function allowedChannelIdSet(
   defaultChannelUrl: string | null | undefined,
@@ -23,7 +24,7 @@ export function allowedChannelIdSet(
   for (const url of [defaultChannelUrl, ...overrideUrls]) {
     const trimmed = (url ?? '').trim();
     if (!trimmed) continue;
-    const coords = parseChannelLink(trimmed);
+    const coords = parseChannelLink(trimmed) ?? parseThreadLink(trimmed);
     if (coords?.channelId) set.add(coords.channelId);
   }
   return set;
@@ -36,10 +37,10 @@ export function allowedChannelIdSet(
  */
 export function createAllowlistedGraphSender(
   inner: GraphSender,
-  getAllowed: () => Set<string>,
+  getAllowed: (requiredChannelId?: string) => Set<string>,
 ): GraphSender {
   const assertAllowed = (channelId: string, op: string): void => {
-    if (!getAllowed().has(channelId)) {
+    if (!getAllowed(channelId).has(channelId)) {
       throw new Error(
         `Teams outbound blocked: channel ${channelId} is not in the settings/overrides allowlist (${op}).`,
       );
@@ -66,19 +67,25 @@ export function createAllowlistedGraphSender(
 }
 
 /**
- * Extract per-office Teams channel override URLs from the persisted offices JSON
- * (`.data/copilot-offices.json`, shape `{ offices: [{ teamsChannelUrl? }] }`).
+ * Extract per-office channel overrides and enabled listener-thread URLs from persisted offices.
  * Best-effort: returns [] on any parse/shape error.
  */
 export function officeChannelOverridesFromJson(json: string | null | undefined): string[] {
   if (!json) return [];
   try {
-    const record = JSON.parse(json) as { offices?: Array<{ teamsChannelUrl?: unknown }> };
+    const record = JSON.parse(json) as { offices?: Array<{ teamsChannelUrl?: unknown; teamsListener?: unknown; teamsAgents?: unknown }> };
     const offices = Array.isArray(record?.offices) ? record.offices : [];
     const urls: string[] = [];
     for (const o of offices) {
       const u = o?.teamsChannelUrl;
       if (typeof u === 'string' && u.trim()) urls.push(u.trim());
+      if (o?.teamsListener === true && o.teamsAgents && typeof o.teamsAgents === 'object') {
+        for (const agent of Object.values(o.teamsAgents)) {
+          if (!agent || typeof agent !== 'object' || !('threadUrl' in agent)) continue;
+          const threadUrl = agent.threadUrl;
+          if (typeof threadUrl === 'string' && threadUrl.trim()) urls.push(threadUrl.trim());
+        }
+      }
     }
     return urls;
   } catch {
@@ -95,18 +102,19 @@ export function officeChannelOverridesFromJson(json: string | null | undefined):
  * Resilience: if `compute` throws (e.g. a transient read error), the last known-good
  * set is retained rather than collapsing to empty and falsely blocking a legitimate
  * send; the retry happens on the next call (the cache timestamp is not advanced on
- * error). Config changes take effect within `ttlMs` (default 2s).
+ * error). A cache miss for a requested channel refreshes immediately so a newly configured
+ * listener thread can be registered without waiting for the TTL.
  */
 export function createCachedAllowedChannels(
   compute: () => Set<string>,
   ttlMs = 2000,
   now: () => number = Date.now,
-): () => Set<string> {
+): (requiredChannelId?: string) => Set<string> {
   let cached: Set<string> | null = null;
   let computedAt = 0;
-  return () => {
+  return (requiredChannelId?: string) => {
     const t = now();
-    if (cached && t - computedAt < ttlMs) return cached;
+    if (cached && t - computedAt < ttlMs && (!requiredChannelId || cached.has(requiredChannelId))) return cached;
     try {
       cached = compute();
       computedAt = t;

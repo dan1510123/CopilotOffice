@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { classifyThread, resolveChannel, activeChannelSet } from '../../../electron/teams/channelResolver';
+import { classifyThread, resolveChannel, activeChannelSet, matchingKeywordBindings } from '../../../electron/teams/channelResolver';
 import type { OnlineAgentBinding, KnownThread } from '../../../electron/teams/types';
 
 function binding(overrides: Partial<OnlineAgentBinding>): OnlineAgentBinding {
@@ -62,5 +62,27 @@ describe('classifyThread', () => {
 
   it('foreign for a thread the app never created', () => {
     expect(classifyThread('chanA', 'strangerRoot', bindings, known)).toBe('foreign');
+  });
+});
+
+describe('matchingKeywordBindings (spec 023)', () => {
+  it('returns only online, gated, same-channel bindings whose keywords token-match', () => {
+    const dan = binding({ agentId: 'debugger', channelId: 'chanA', keywordGatingEnabled: true, keywords: ['bug'] });
+    const gene = binding({ agentId: 'generalist', channelId: 'chanA', keywordGatingEnabled: true, keywords: ['plan'] });
+    const offline = binding({ agentId: 'x', channelId: 'chanA', online: false, keywordGatingEnabled: true, keywords: ['bug'] });
+    const ungated = binding({ agentId: 'y', channelId: 'chanA', keywordGatingEnabled: false, keywords: ['bug'] });
+    const otherChan = binding({ agentId: 'z', channelId: 'chanB', keywordGatingEnabled: true, keywords: ['bug'] });
+    const matches = matchingKeywordBindings('chanA', 'there is a bug here', [dan, gene, offline, ungated, otherChan]);
+    expect(matches.map((b) => b.agentId)).toEqual(['debugger']);
+  });
+
+  it('returns [] when nothing matches', () => {
+    const dan = binding({ keywordGatingEnabled: true, keywords: ['bug'] });
+    expect(matchingKeywordBindings('chanA', 'hello world', [dan])).toEqual([]);
+  });
+
+  it('does not match a sub-word occurrence', () => {
+    const dan = binding({ keywordGatingEnabled: true, keywords: ['deploy'] });
+    expect(matchingKeywordBindings('chanA', 'redeployment', [dan])).toEqual([]);
   });
 });

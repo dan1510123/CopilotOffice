@@ -7,6 +7,8 @@ import { AgentConfig, ADMIN_AGENT_ID } from '../config/agents';
 import { ZIndex } from '../config/zIndex';
 import { InputManager } from '../input/InputManager';
 import { officeManager } from '../office/officeManager';
+import { listenerRegistration } from '../office/teamsListenerConfig';
+import { isAgentConfiguredListener } from '../layouts/teamsThreadIndicator';
 import { resolveOfficeAgentWorkingDir } from '../office/launchWorkingDir';
 import { showClipboardToast } from './clipboardToast';
 import { ensureXtermStyles } from './xtermStyles';
@@ -1189,7 +1191,8 @@ export class TerminalOverlay {
       const officeId = this.attachedOfficeId ?? this.getOfficeId();
       const status = await window.copilotBridge.teamsStatus({ officeId, agentId: this.currentAgentId ?? undefined });
       online = !!status?.connected;
-      paused = !!status?.agentsPaused && (online || status.bindings.length > 0);
+      paused = !officeManager.getOffice(officeId)?.config.teamsListener
+        && !!status?.agentsPaused && (online || status.bindings.length > 0);
     } catch {
       online = false;
     }
@@ -1203,10 +1206,13 @@ export class TerminalOverlay {
       this.teamsRemoteBtn.disabled = true;
       return;
     }
+    const officeConfig = officeManager.getOffice(this.attachedOfficeId ?? this.getOfficeId())?.config;
+    const isListenerOffice = !!officeConfig?.teamsListener;
+    const configuredListener = isAgentConfiguredListener(officeConfig, this.currentAgentId);
     this.teamsRemoteBtn.disabled = false;
     this.teamsRemoteBtn.className = uiButtonClass(paused ? 'teams-paused' : online ? 'teams-online' : 'teams');
-    this.teamsRemoteBtn.title = paused ? 'Teams streaming is paused. Click to disconnect this agent from Teams.' : online ? 'Take this agent offline in Teams' : 'Bring this agent online in a Teams channel thread';
-    this.teamsRemoteBtn.innerHTML = teamsLabel(paused ? 'Teams Paused' : online ? 'Teams Online' : 'Teams Remote');
+    this.teamsRemoteBtn.title = paused ? 'Teams streaming is paused. Click to disconnect this agent from Teams.' : online ? 'Take this agent offline in Teams' : configuredListener ? 'Start listening to this agent\'s configured Teams thread' : 'Bring this agent online in a Teams channel thread';
+    this.teamsRemoteBtn.innerHTML = teamsLabel(paused ? 'Teams Paused' : online ? (isListenerOffice ? 'Teams Listening' : 'Teams Online') : configuredListener ? 'Teams Listen' : 'Teams Remote');
   }
 
   private async handleTeamsRemote(): Promise<void> {
@@ -1219,7 +1225,8 @@ export class TerminalOverlay {
     try {
       const status = await window.copilotBridge.teamsStatus({ officeId, agentId });
       if (!status?.success) throw new Error('Failed to read Teams connection status');
-      disconnect = status.connected || (!!status.agentsPaused && status.bindings.length > 0);
+      disconnect = status.connected || (!officeManager.getOffice(officeId)?.config.teamsListener
+        && !!status.agentsPaused && status.bindings.length > 0);
     } catch (error) {
       showClipboardToast(`Teams: ${(error as Error).message}`, 'error');
       return;
@@ -1256,12 +1263,22 @@ export class TerminalOverlay {
       officeChannelUrl,
       officeMentionType: office?.teamsMentionType,
       officeMentionValue: office?.teamsMentionValue,
+      ...listenerRegistration(office, agentId),
     });
     if (res?.success) {
       await this.refreshTeamsButton();
       return;
     }
     this.setTeamsButtonState(false);
+    // Listener office (spec 023): a thread or channel link must be defined before enabling.
+    if (res?.error === 'no-thread') {
+      showClipboardToast('Define a Teams thread or channel link for this agent first (Office Settings → Configure Listeners).', 'error');
+      return;
+    }
+    if (res?.error === 'invalid-thread-link') {
+      showClipboardToast('That Teams link is invalid — copy a channel (/l/channel/...) or message/thread (/l/message/...) link.', 'error');
+      return;
+    }
     // No channel configured → route the user to the Teams settings overlay (FR-004).
     if (res?.error === 'no-channel') {
       void this.teamsSettingsOverlay?.open('No Teams channel is configured. Add a default channel link to bring agents online.');

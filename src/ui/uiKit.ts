@@ -130,6 +130,32 @@ export function injectUiKit(): void {
     @keyframes copilot-attn-bar { 0%, 100% { opacity: 0.72; } 50% { opacity: 1; } }
     @keyframes copilot-pill-pulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.07); } }
     @keyframes copilot-btn-spin { to { transform: rotate(360deg); } }
+    @keyframes copilot-listener-pip-pulse {
+      0% { transform: scale(0.92); opacity: 0.85; }
+      100% { transform: scale(1.45); opacity: 0; }
+    }
+    .teams-listener-pip {
+      position: absolute;
+      right: -3px;
+      bottom: -3px;
+      width: 21px;
+      height: 21px;
+      border-radius: 50%;
+      border: 2px solid var(--co-bg-card);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      z-index: 4;
+      pointer-events: none;
+    }
+    .teams-listener-pip::after {
+      content: '';
+      position: absolute;
+      inset: -2px;
+      border-radius: 50%;
+      border: 1.5px solid var(--listener-pip-ring, #2dd4bf);
+      animation: copilot-listener-pip-pulse 2s ease-out infinite;
+    }
 
     /* Editable session-title affordance. A muted pencil that brightens on hover /
        focus so it's clear the title is click-to-edit. Shared by the dashboard card
@@ -150,7 +176,7 @@ export function injectUiKit(): void {
     .session-title-display:focus-visible::after { opacity: 1; filter: none; }
 
     @media (prefers-reduced-motion: reduce) {
-      [data-ring-agent], [data-attn-banner-agent] > *, [data-status-panel-agent] span, .ui-btn__spinner { animation: none !important; }
+      [data-ring-agent], [data-attn-banner-agent] > *, [data-status-panel-agent] span, .ui-btn__spinner, .teams-listener-pip::after { animation: none !important; }
     }
   `;
   document.head.appendChild(style);

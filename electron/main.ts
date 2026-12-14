@@ -35,7 +35,9 @@ import { installProcessDiagnostics } from './diagnostics';
 import { AgentLifecycle } from './orchestrator/agentLifecycle';
 import { deserializeOffices } from '../src/office/officePersistence';
 import { resolveOfficeAgentWorkingDir } from '../src/office/launchWorkingDir';
+import { listenerRegistration } from '../src/office/teamsListenerConfig';
 import { parseChannelLink } from './teams/channelLink';
+import { parseThreadLink } from './teams/threadLink';
 import { resolveChannel } from './teams/channelResolver';
 
 const diagnosticLog = installProcessDiagnostics('main');
@@ -245,6 +247,12 @@ app.whenReady().then(async () => {
       if (!teamsService) throw new Error('Teams service is unavailable.');
       const settings = activationSettingsStore.load();
       if (!settings.enabled) throw new Error('Teams is disabled in settings.');
+      if (agent.office.teamsListener) {
+        const threadUrl = agent.office.teamsAgents?.[agent.agentId]?.threadUrl?.trim();
+        if (!threadUrl) throw new Error('Define a Teams thread for this listener agent before enabling it.');
+        if (!parseThreadLink(threadUrl)) throw new Error('The listener agent Teams thread link is invalid.');
+        return;
+      }
       if (!parseChannelLink(resolveChannel({ teamsChannelUrl: agent.office.teamsChannelUrl }, settings))) {
         throw new Error('No valid Teams channel is configured for this office.');
       }
@@ -258,6 +266,7 @@ app.whenReady().then(async () => {
         workingDir: launch.workingDir, readySessionId: sessionId, deadline,
         officeChannelUrl: agent.office.teamsChannelUrl,
         officeMentionType: agent.office.teamsMentionType, officeMentionValue: agent.office.teamsMentionValue,
+        ...listenerRegistration(agent.office, agent.agentId),
       });
     },
     stopTeams: (agent) => {
@@ -313,7 +322,7 @@ app.whenReady().then(async () => {
       onFailure: (resource, err, usedCache) => teamsService?.onTokenOutcome('fail', resource, usedCache, err),
     });
     // Hard outbound gate: the app may only POST to the configured channels — the
-    // global default plus per-office overrides. Enforced at the GraphSender boundary
+    // global default, per-office overrides, and configured listener threads. Enforced at the GraphSender boundary
     // so every send path (threads, replies, acks, check-ins, notices) is validated.
     // Cached with a short TTL so the disk-backed settings/office reads don't run on
     // every send (and to shrink the mid-write file-lock window).

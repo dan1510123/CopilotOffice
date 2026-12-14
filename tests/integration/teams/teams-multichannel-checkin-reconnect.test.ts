@@ -132,8 +132,8 @@ describe('teams check-ins (US5, FR-016)', () => {
   });
 });
 
-describe('teams acknowledgment + agent-name prefix (US5)', () => {
-  it('posts an immediate hourglass ack on dispatch when enabled, with a bold agent-name prefix', async () => {
+describe('teams acknowledgment (plain "ack", no label/quip)', () => {
+  it('posts a plain "ack" reply on dispatch when enabled — no label, emoji, or quip', async () => {
     const h = makeHarness({ settings: baseSettings({ ackEnabled: true }) });
     await h.service.start();
     await h.service.register({ officeId: 'office-0', agentId: 'generalist', displayName: 'Gene', workingDir: '.' });
@@ -141,10 +141,8 @@ describe('teams acknowledgment + agent-name prefix (US5)', () => {
     h.inbound()(inbound(CH_A, 'root-1', 'do a task'));
     await new Promise((r) => setTimeout(r, 20));
 
-    const ack = h.replies.find((r) => /message received/i.test(r.html));
+    const ack = h.replies.find((r) => r.html === 'ack');
     expect(ack).toBeDefined();
-    expect(ack!.html).toContain('⌛');
-    expect(ack!.html).toContain('<b>Gene</b>');
   });
 
   it('does not ack when disabled', async () => {
@@ -153,10 +151,10 @@ describe('teams acknowledgment + agent-name prefix (US5)', () => {
     await h.service.register({ officeId: 'office-0', agentId: 'generalist', displayName: 'Gene', workingDir: '.' });
     h.inbound()(inbound(CH_A, 'root-1', 'do a task'));
     await new Promise((r) => setTimeout(r, 20));
-    expect(h.replies.some((r) => /message received/i.test(r.html))).toBe(false);
+    expect(h.replies.some((r) => r.html === 'ack')).toBe(false);
   });
 
-  it('uses the dedicated orchestrator quip pool for orchestrator dispatches', async () => {
+  it('posts the same plain "ack" for orchestrator dispatches too — no quip pool distinction', async () => {
     const h = makeHarness({ settings: baseSettings({ ackEnabled: true }) });
     h.sessionByAgent.orchestrator = 'orchestrator-session';
     await h.service.start();
@@ -170,9 +168,9 @@ describe('teams acknowledgment + agent-name prefix (US5)', () => {
     h.inbound()(inbound(CH_A, 'root-1', 'coordinate the team'));
     await new Promise((r) => setTimeout(r, 20));
 
-    const ack = h.replies.find((r) => /message received/i.test(r.html));
+    const ack = h.replies.find((r) => r.html === 'ack');
     expect(ack).toBeDefined();
-    expect(ORCHESTRATOR_ACK_QUIPS.some((quip) => ack!.html.includes(quip))).toBe(true);
+    expect(ORCHESTRATOR_ACK_QUIPS.some((quip) => ack!.html.includes(quip))).toBe(false);
     expect(ACK_QUIPS.some((quip) => ack!.html.includes(quip))).toBe(false);
   });
 
@@ -198,10 +196,10 @@ describe('teams acknowledgment + agent-name prefix (US5)', () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(h.submitted).toHaveLength(1);
 
-    // Simulate Teams echoing our ack back (replyToThread returns messageId 'x').
+    // Simulate Teams echoing our plain "ack" reply back (replyToThread returns messageId 'x').
     h.inbound()({
       messageId: 'x', channelId: CH_A, threadRootId: 'root-1', senderName: 'Gene (app identity)',
-      content: 'Gene ⌛ Working on this… (message received)', composeTime: new Date().toISOString(), hasMarker: false,
+      content: 'ack', composeTime: new Date().toISOString(), hasMarker: false,
     });
     await new Promise((r) => setTimeout(r, 20));
     // No second dispatch — the echo was dropped by the message-id guard.

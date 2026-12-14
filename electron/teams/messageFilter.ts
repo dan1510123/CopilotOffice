@@ -10,7 +10,14 @@ import type {
   KnownThread,
   FilterResult,
 } from './types';
-import { activeChannelSet, classifyThread, findBinding } from './channelResolver';
+import {
+  activeChannelSet,
+  classifyThread,
+  findBinding,
+  matchingChannelListeners,
+  matchingKeywordBindings,
+} from './channelResolver';
+import { matchedKeywords } from './keywordMatch';
 
 const STALE_MS = 5 * 60 * 1000;
 
@@ -97,13 +104,51 @@ export class MessageFilter {
     const active = activeChannelSet(bindings);
     if (!active.has(msg.channelId)) return { action: 'ignore', reason: 'inactive-channel' };
 
-    // A root-level message (no thread id) is never a reply we route.
-    if (!msg.threadRootId) return { action: 'ignore', reason: 'root-message' };
+    // A root-level message (no thread id): spec 023 listener-office routing. Fan out to:
+    //  1. every online channel-wide listener in this channel (all posts when gating is off,
+    //     or keyword-matching posts when gating is on), and
+    //  2. every online, keyword-gated thread-bound agent whose keywords token-match the text.
+    // A root message can never be a reply to a pending ask_user/approval/plan, so this
+    // is always a brand-new prompt. No match ⇒ ignore (silent — account-wide firehose).
+    if (!msg.threadRootId) {
+      const channelMatches = matchingChannelListeners(msg.channelId, msg.content, bindings);
+      const keywordMatches = matchingKeywordBindings(msg.channelId, msg.content, bindings);
+      const seenKeys = new Set<string>();
+      const matches: OnlineAgentBinding[] = [];
+      for (const b of [...channelMatches, ...keywordMatches]) {
+        const key = `${b.officeId}:${b.agentId}`;
+        if (!seenKeys.has(key)) {
+          seenKeys.add(key);
+          matches.push(b);
+        }
+      }
+      if (matches.length === 0) return { action: 'ignore', reason: 'no-keyword-match' };
+      if (scanInjection(msg.content)) return { action: 'ignore', reason: 'injection-blocked' };
+      const allKeywords = matches.flatMap((b) => b.keywords ?? []);
+      return {
+        action: 'dispatch',
+        bindings: matches,
+        matchedKeywords: matchedKeywords(msg.content, allKeywords),
+      };
+    }
 
     // 5. classify
     const classification = classifyThread(msg.channelId, msg.threadRootId, bindings, knownThreads);
     if (classification === 'foreign') {
-      return { action: 'ignore', classification, reason: 'foreign-thread' };
+      const channelMatches = matchingChannelListeners(msg.channelId, msg.content, bindings);
+      if (channelMatches.length === 0) {
+        return { action: 'ignore', classification, reason: 'foreign-thread' };
+      }
+      if (scanInjection(msg.content)) {
+        return { action: 'ignore', classification, reason: 'injection-blocked' };
+      }
+      const allKeywords = channelMatches.flatMap((b) => b.keywords ?? []);
+      return {
+        action: 'dispatch',
+        classification: 'bound',
+        bindings: channelMatches,
+        matchedKeywords: matchedKeywords(msg.content, allKeywords),
+      };
     }
     if (classification === 'orphaned') {
       return { action: 'orphaned-notice', classification, reason: 'orphaned-thread' };

@@ -2,6 +2,7 @@ import { DashboardRenderer, DashboardRenderContext, getDashboardTypography } fro
 import { ARCHITECT_AGENT_ID } from '../../config/agents';
 import { STATUS_PRESENTATION, resolveStatusKey, describeActivity } from '../../config/agentStatusPresentation';
 import { voiceControls } from '../../ui/voiceControls';
+import { teamsThreadIndicator } from '../teamsThreadIndicator';
 
 /**
  * Dashboard renderer for the fleet v-team layout.
@@ -109,6 +110,7 @@ export const fleetDashboard: DashboardRenderer = {
             <div>
               <div style="font-weight: bold; color: #dde; font-size: ${t.cardTitle};">${agent.name}</div>
               <div style="color: #778; font-size: ${t.cardDescription}; margin-top: 2px;">${agent.description}</div>
+              ${teamsThreadIndicator(ctx, agent.id)}
             </div>
             <div data-activity-detail-agent="${agent.id}" style="
               height: 16px; line-height: 16px;

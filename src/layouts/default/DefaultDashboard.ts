@@ -3,6 +3,7 @@ import { teamsLabel } from '../../ui/teamsIcon';
 import type { AgentConfig } from '../../config/agents';
 import { STATUS_PRESENTATION, resolveStatusKey, describeActivity } from '../../config/agentStatusPresentation';
 import { voiceControls } from '../../ui/voiceControls';
+import { isAgentConfiguredListener, teamsListenerAvatarPip, teamsThreadIndicator } from '../teamsThreadIndicator';
 
 /**
  * Dynamic (activity-driven) fragments of a single agent card. These are the only
@@ -269,14 +270,16 @@ export const defaultDashboard: DashboardRenderer = {
       const d = buildAgentDynamics(agent, ctx, t);
       const isTeamsOnline = teamsOnline.has(agent.id);
       const pendingTeamsAction = teamsPending.get(agent.id);
-      const isTeamsPaused = !!ctx.teamsPaused && !pendingTeamsAction && (isTeamsOnline || !!ctx.teamsBoundAgentIds?.has(agent.id));
+      const isListenerOffice = !!office?.config.teamsListener;
+      const isConfiguredListener = isAgentConfiguredListener(office?.config, agent.id);
+      const isTeamsPaused = !isListenerOffice && !!ctx.teamsPaused && !pendingTeamsAction && (isTeamsOnline || !!ctx.teamsBoundAgentIds?.has(agent.id));
       const teamsBtnClass = isTeamsPaused ? 'ui-btn--teams-paused' : (isTeamsOnline ? 'ui-btn--teams-online' : 'ui-btn--teams');
       const teamsButtonLabel = pendingTeamsAction
         ? `<span class="ui-btn__spinner" aria-hidden="true"></span>${pendingTeamsAction === 'disconnecting' ? 'Disconnecting…' : 'Connecting…'}`
-        : (isTeamsPaused ? teamsLabel('Teams Paused') : teamsLabel(isTeamsOnline ? 'Teams Online' : 'Teams Remote'));
+        : (isTeamsPaused ? teamsLabel('Teams Paused') : teamsLabel(isTeamsOnline ? (isListenerOffice ? 'Teams Listening' : 'Teams Online') : (isConfiguredListener ? 'Teams Listen' : 'Teams Remote')));
       const teamsButtonTitle = pendingTeamsAction
         ? (pendingTeamsAction === 'disconnecting' ? 'Taking this agent offline in Teams' : 'Bringing this agent online in Teams')
-        : (isTeamsPaused ? 'Teams streaming is paused. Click to disconnect this agent from Teams.' : (isTeamsOnline ? 'Take this agent offline in Teams' : 'Bring this agent online in a Teams channel thread'));
+        : (isTeamsPaused ? 'Teams streaming is paused. Click to disconnect this agent from Teams.' : (isTeamsOnline ? 'Take this agent offline in Teams' : (isConfiguredListener ? 'Start listening to this agent\'s configured Teams thread' : 'Bring this agent online in a Teams channel thread')));
 
       // ── Session Metadata Panel (right side) ──
       const meta = cachedSessionMeta[agent.id];
@@ -405,6 +408,7 @@ export const defaultDashboard: DashboardRenderer = {
                     style="image-rendering: pixelated; width: 40px; height: 42px; display: block;"
                   ></canvas>
                 </div>
+                <div data-teams-listener-pip-agent="${agent.id}">${teamsListenerAvatarPip(ctx, agent.id)}</div>
               </div>
               <span style="
                 font-weight: 800; color: var(--co-text-strong); font-size: ${t.cardTitle};
@@ -419,6 +423,7 @@ export const defaultDashboard: DashboardRenderer = {
                 <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 5px;">
                   ${titleChipHtml}
                   ${sessionIdBadgeHtml}
+                  <div data-teams-thread-agent="${agent.id}">${teamsThreadIndicator(ctx, agent.id)}</div>
                 </div>
                 <div data-status-panel-agent="${agent.id}" style="flex-shrink: 0;">${d.statusPillInner}</div>
               </div>
@@ -463,6 +468,14 @@ export const defaultDashboard: DashboardRenderer = {
           animation: d.ringAnimation,
           opacity: d.ringOpacity,
         },
+      });
+      regions.push({
+        selector: `[data-teams-thread-agent="${agent.id}"]`,
+        html: teamsThreadIndicator(ctx, agent.id),
+      });
+      regions.push({
+        selector: `[data-teams-listener-pip-agent="${agent.id}"]`,
+        html: teamsListenerAvatarPip(ctx, agent.id),
       });
       regions.push({
         selector: `[data-status-panel-agent="${agent.id}"]`,
