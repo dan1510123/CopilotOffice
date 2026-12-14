@@ -318,7 +318,7 @@ describe('integration/teams connection toggle (top bar)', () => {
     await flushUi();
     const card = document.querySelector<HTMLElement>('.agent-card[data-agent="generalist"]');
     expect(card?.textContent).toContain('Teams thread connected');
-    expect(card?.querySelector('.session-teams-btn')?.textContent).toContain('Teams Online');
+    expect(card?.querySelector('.session-teams-btn')?.textContent).toContain('Teams Listening');
     expect(card?.textContent).not.toContain('Teams Paused');
     card?.querySelector<HTMLButtonElement>('.session-teams-btn')?.click();
     await flushUi();

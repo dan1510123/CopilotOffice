@@ -531,6 +531,10 @@ describe('DefaultDashboard — user flag (Needs attention) marker', () => {
     expect(defaultDashboard.renderCards(configured)).toContain('Teams Listen');
     expect(defaultDashboard.renderCards(configured)).not.toContain('Teams Remote');
 
+    configured.teamsOnlineAgentIds = new Set(['a1']);
+    expect(defaultDashboard.renderCards(configured)).toContain('Teams Listening');
+    expect(defaultDashboard.renderCards(configured)).not.toContain('Teams Online');
+
     const unconfigured = flagCtx(false);
     unconfigured.teamsEnabled = true;
     unconfigured.office = {

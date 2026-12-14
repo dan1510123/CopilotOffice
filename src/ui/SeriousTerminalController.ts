@@ -893,14 +893,13 @@ export class SeriousTerminalController {
       this.teamsRemoteBtn.disabled = true;
       return;
     }
-    const configuredListener = isAgentConfiguredListener(
-      officeManager.getOffice(this.activeOfficeId ?? '')?.config,
-      this.activeAgentId,
-    );
+    const officeConfig = officeManager.getOffice(this.activeOfficeId ?? '')?.config;
+    const isListenerOffice = !!officeConfig?.teamsListener;
+    const configuredListener = isAgentConfiguredListener(officeConfig, this.activeAgentId);
     this.teamsRemoteBtn.disabled = false;
     this.teamsRemoteBtn.className = uiButtonClass(paused ? 'teams-paused' : online ? 'teams-online' : 'teams');
     this.teamsRemoteBtn.title = paused ? 'Teams streaming is paused. Click to disconnect this agent from Teams.' : online ? 'Take this agent offline in Teams' : configuredListener ? 'Start listening to this agent\'s configured Teams thread' : 'Bring this agent online in a Teams channel thread';
-    this.teamsRemoteBtn.innerHTML = teamsLabel(paused ? 'Teams Paused' : online ? 'Teams Online' : configuredListener ? 'Teams Listen' : 'Teams Remote');
+    this.teamsRemoteBtn.innerHTML = teamsLabel(paused ? 'Teams Paused' : online ? (isListenerOffice ? 'Teams Listening' : 'Teams Online') : configuredListener ? 'Teams Listen' : 'Teams Remote');
   }
 
   private async handleTeamsRemote(): Promise<void> {
