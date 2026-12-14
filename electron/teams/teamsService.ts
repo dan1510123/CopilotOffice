@@ -640,25 +640,35 @@ export class TeamsService {
       if (cancelled()) return cancellationResult();
       if (!ready) return { success: false, error: 'Verified ready session is stale: agent is no longer ready.' };
     }
-    // Spec 023 listener office: an explicit existing-thread link binds that thread and
-    // defines the channel. Otherwise fall back to the office/default channel + an
-    // auto-created thread (spec-011 behavior).
+    // Spec 023 listener office: accept either an existing thread link (`/l/message/...`)
+    // OR a channel link (`/l/channel/...` for channel-wide listening). Otherwise fall back
+    // to the office/default channel + an auto-created thread (spec-011 behavior).
     let threadCoords: ThreadCoords | null = null;
+    let channelListenerCoords: ChannelCoords | null = null;
     if (ctx.threadUrl && ctx.threadUrl.trim()) {
       threadCoords = parseThreadLink(ctx.threadUrl);
-      if (!threadCoords) return { success: false, error: 'invalid-thread-link' };
+      if (!threadCoords && ctx.listener) {
+        channelListenerCoords = parseChannelLink(ctx.threadUrl);
+      }
+      if (!threadCoords && !channelListenerCoords) {
+        return { success: false, error: 'invalid-thread-link' };
+      }
     }
-    if (ctx.listener && !threadCoords) {
-      // Listener offices never auto-create: a thread must be defined before enabling.
+    const isChannelListener = !!channelListenerCoords;
+    const listenerTargetCoords = threadCoords ?? channelListenerCoords;
+    if (ctx.listener && !listenerTargetCoords) {
+      // Listener offices never auto-create: a thread or channel must be defined before enabling.
       return { success: false, error: 'no-thread' };
     }
     const existingBinding = this.findBinding(officeId, agentId) ?? this.registrationThreads.get(key);
-    if (ctx.listener && threadCoords && existingBinding) {
+    if (ctx.listener && listenerTargetCoords && existingBinding) {
       const requestedKeywords = normalizeKeywords(ctx.keywords);
+      const expectedThreadRootId = threadCoords ? threadCoords.threadRootId : '';
       if (!existingBinding.boundExistingThread
-        || existingBinding.channelId !== threadCoords.channelId
-        || existingBinding.teamId !== threadCoords.teamId
-        || existingBinding.threadRootId !== threadCoords.threadRootId
+        || !!existingBinding.channelListener !== isChannelListener
+        || existingBinding.channelId !== listenerTargetCoords.channelId
+        || existingBinding.teamId !== listenerTargetCoords.teamId
+        || existingBinding.threadRootId !== expectedThreadRootId
         || !!existingBinding.keywordGatingEnabled !== !!ctx.keywordGatingEnabled
         || !!existingBinding.ackDisabled !== !!ctx.ackDisabled
         || !!existingBinding.initMessageDisabled !== !!ctx.initMessageDisabled
@@ -671,8 +681,8 @@ export class TeamsService {
       return { success: true, state: 'paused', handle: existingBinding.handle, threadWebUrl: existingBinding.threadWebUrl };
     }
 
-    const coords: ChannelCoords | null = threadCoords
-      ? { teamId: threadCoords.teamId, channelId: threadCoords.channelId, tenantId: threadCoords.tenantId }
+    const coords: ChannelCoords | null = listenerTargetCoords
+      ? { teamId: listenerTargetCoords.teamId, channelId: listenerTargetCoords.channelId, tenantId: listenerTargetCoords.tenantId }
       : parseChannelLink(resolveChannel({ teamsChannelUrl: ctx.officeChannelUrl }, settings));
     if (!coords) {
       return { success: false, error: 'no-channel' };
@@ -733,7 +743,14 @@ export class TeamsService {
 
     let threadRootId: string;
     let threadWebUrl: string;
-    if (threadCoords) {
+    if (channelListenerCoords) {
+      // Spec 023 channel-wide listener: subscribe to the whole channel without creating
+      // a thread or posting a channel announcement; each inbound message replies in its
+      // own thread (`msg.threadRootId || msg.messageId`).
+      threadRootId = '';
+      threadWebUrl = (ctx.threadUrl || '').trim();
+      tlog(`Bound channel-wide listener (channel=${channelListenerCoords.channelId}) for @${handle}.`);
+    } else if (threadCoords) {
       // Spec 023: bind a PRE-EXISTING thread and guard the announcement's echo.
       threadRootId = threadCoords.threadRootId;
       threadWebUrl = (ctx.threadUrl || '').trim();
@@ -788,7 +805,8 @@ export class TeamsService {
       threadWebUrl,
       keywordGatingEnabled: ctx.keywordGatingEnabled ?? false,
       keywords: normalizeKeywords(ctx.keywords),
-      boundExistingThread: !!threadCoords,
+      boundExistingThread: !!(threadCoords || channelListenerCoords),
+      channelListener: isChannelListener || undefined,
       ackDisabled: ctx.ackDisabled === true,
       initMessageDisabled: ctx.initMessageDisabled === true,
       online: false,
@@ -879,13 +897,14 @@ export class TeamsService {
     this.deps.emitStatus(this.toStatus(binding));
     tlog(`${binding.pausedByUser ? 'PAUSED' : 'ONLINE'}: @${handle} (${officeId}:${agentId}). Active channels: ${activeChannelSet(this.bindings).size}.`);
 
-    if (reconnect && !wasOnline && binding.online && !binding.initMessageDisabled) {
+    if (reconnect && !wasOnline && binding.online && !binding.initMessageDisabled && binding.threadRootId) {
       void this.safeReply(binding, `${this.agentLabel(binding)} 🔄 Reconnected — back online and ready. Reply here to continue.`);
     }
     return { success: true, state: binding.online ? 'online' : 'paused', handle, threadWebUrl };
   }
 
   private retainRegistrationThread(binding: OnlineAgentBinding): void {
+    if (!binding.threadRootId) return;
     this.rememberThread(binding.threadRootId);
     const thread = this.knownThreads.find((t) => t.threadRootId === binding.threadRootId)!;
     thread.registrationBinding = { ...binding, online: false };
@@ -977,9 +996,20 @@ export class TeamsService {
     }
     // Validate paused threads through the same dedup, self-post, bot, stale,
     // channel and injection checks as online threads, before allowing a wake.
-    const routableBindings = !msg.threadRootId ? this.bindings : this.bindings.map((b) =>
-      b.pausedByUser || this.inboundWake?.bindings.has(b) ? { ...b, online: true } : b,
-    );
+    // For channel-wide listeners with an active pending interaction (ask_user/plan/
+    // elicitation/approval), temporarily project the interaction's threadRootId so
+    // an in-thread answer routes straight to the resolver without needing a keyword.
+    const routableBindings = !msg.threadRootId
+      ? this.bindings
+      : this.bindings.map((b) => {
+          if (b.channelListener && b.online) {
+            const pendingThread = this.pendingInteractionThread(b.agentId);
+            if (pendingThread && pendingThread === msg.threadRootId) {
+              return { ...b, threadRootId: pendingThread };
+            }
+          }
+          return b.pausedByUser || this.inboundWake?.bindings.has(b) ? { ...b, online: true } : b;
+        });
     const result = this.filter.evaluate(msg, routableBindings, this.knownThreads);
     if (result.action === 'ignore') {
       tlog(`Ignored inbound (${result.reason ?? 'unspecified'}) from "${msg.senderName}".`);
@@ -997,6 +1027,20 @@ export class TeamsService {
     // message can't be an answer to a pending interaction, so this bypasses the ask_user /
     // approval / plan resolvers below entirely.
     if (result.bindings && result.bindings.length > 0) {
+      const fanOutCmd = resolveSlashCommand(msg.content.trim());
+      if (fanOutCmd) {
+        for (const b of result.bindings) {
+          const targetThreadRootId = b.channelListener
+            ? (msg.threadRootId || msg.messageId)
+            : b.threadRootId;
+          if (!targetThreadRootId) continue;
+          const replyBinding = targetThreadRootId !== b.threadRootId
+            ? { ...b, threadRootId: targetThreadRootId }
+            : b;
+          await this.handleSlashCommand(fanOutCmd, replyBinding);
+        }
+        return;
+      }
       tlog(
         `Keyword fan-out: "${msg.senderName}" → ${result.bindings
           .map((b) => `@${b.handle}`)
@@ -1042,7 +1086,10 @@ export class TeamsService {
     // skill invocations and arbitrary slashes still reach the model.
     const cmd = resolveSlashCommand(content);
     if (cmd) {
-      await this.handleSlashCommand(cmd, binding);
+      const replyBinding = binding.channelListener && msg.threadRootId
+        ? { ...binding, threadRootId: msg.threadRootId }
+        : binding;
+      await this.handleSlashCommand(cmd, replyBinding);
       return;
     }
 
@@ -1109,11 +1156,18 @@ export class TeamsService {
    * and the spec-023 root-message keyword fan-out so both behave identically.
    */
   private async dispatchPrompt(binding: OnlineAgentBinding, msg: InboundMessage): Promise<void> {
+    const targetThreadRootId = binding.channelListener
+      ? (msg.threadRootId || msg.messageId)
+      : binding.threadRootId;
+    if (!targetThreadRootId) {
+      twarn(`Skipping dispatch to @${binding.handle}: no target thread id on inbound message.`);
+      return;
+    }
     this.queue.enqueue({
       officeId: binding.officeId,
       agentId: binding.agentId,
       sessionId: binding.sessionId,
-      threadRootId: binding.threadRootId,
+      threadRootId: targetThreadRootId,
       prompt: msg.content,
       senderName: msg.senderName,
     });
@@ -1126,7 +1180,10 @@ export class TeamsService {
     // A per-agent `ackDisabled` override (spec 023 listener office) silences this for
     // just that agent regardless of the global ackEnabled setting.
     if (this.deps.getSettings().ackEnabled && !binding.ackDisabled) {
-      void this.safeReply(binding, 'ack');
+      const ackBinding = targetThreadRootId !== binding.threadRootId
+        ? { ...binding, threadRootId: targetThreadRootId }
+        : binding;
+      void this.safeReply(ackBinding, 'ack');
     }
   }
 
@@ -1229,10 +1286,13 @@ export class TeamsService {
         resolve();
         return;
       }
+      const turnBinding = item.threadRootId && item.threadRootId !== binding.threadRootId
+        ? { ...binding, threadRootId: item.threadRootId }
+        : binding;
       const record: PendingTurn = {
         officeId: item.officeId,
         agentId: item.agentId,
-        binding,
+        binding: turnBinding,
         chunks: [],
         resolve,
         startedAt: this.now(),
@@ -1418,7 +1478,7 @@ export class TeamsService {
    */
   private onAmbientEvent(e: AgentEvent): void {
     const binding = this.bindings.find((b) => b.agentId === e.agentId && b.online);
-    if (!binding) return;
+    if (!binding || !binding.threadRootId) return;
 
     if (e.kind === 'user-message') {
       // Mirror the locally-typed request into the thread (clean prompt text only —
@@ -1682,7 +1742,7 @@ export class TeamsService {
    */
   private async onAskUserEvent(e: AgentEvent): Promise<void> {
     if (!e.askUser) return;
-    const binding = this.bindings.find((b) => b.agentId === e.agentId && b.online);
+    const binding = this.activeReplyBinding(e.agentId);
     if (!binding) return;
 
     const options: AskUserOption[] = e.askUser.options.map((o, i) => ({
@@ -1762,7 +1822,7 @@ export class TeamsService {
    */
   private async onPlanEvent(e: AgentEvent): Promise<void> {
     if (!e.plan) return;
-    const binding = this.bindings.find((b) => b.agentId === e.agentId && b.online);
+    const binding = this.activeReplyBinding(e.agentId);
     if (!binding) return;
 
     // Ensure the (possibly locally-driven) plan turn's events keep reaching this consumer.
@@ -1956,7 +2016,7 @@ export class TeamsService {
    */
   private async onElicitationEvent(e: AgentEvent): Promise<void> {
     if (!e.elicitation) return;
-    const binding = this.bindings.find((b) => b.agentId === e.agentId && b.online);
+    const binding = this.activeReplyBinding(e.agentId);
     if (!binding) return;
 
     // Keep the (possibly locally-driven) form turn's events reaching this consumer.
@@ -2224,7 +2284,7 @@ export class TeamsService {
    */
   private async onPermissionRequestEvent(e: AgentEvent): Promise<void> {
     if (!e.permission) return;
-    const binding = this.bindings.find((b) => b.agentId === e.agentId && b.online);
+    const binding = this.activeReplyBinding(e.agentId);
     if (!binding) return;
 
     // Supersede any prior pending approval for this agent (auto-deny the old one so the
@@ -2509,6 +2569,7 @@ export class TeamsService {
     hostedImages?: HostedImage[],
     attachments?: AttachmentFile[],
   ): Promise<string | undefined> {
+    if (!binding.threadRootId) return undefined;
     try {
       const posted = await this.deps.graph.replyToThread({
         teamId: binding.teamId,
@@ -2816,7 +2877,38 @@ export class TeamsService {
       threadWebUrl: b.threadWebUrl,
       health: b.online ? this.deps.source.health : 'disconnected',
       workingDir: b.workingDir,
+      ...(b.channelListener ? { channelListener: true } : {}),
     };
+  }
+
+  /**
+   * Resolve the binding (with concrete `threadRootId`) that interactive agent events
+   * (ask_user, plan, elicitation, permission) should reply into. For channel-wide
+   * listeners, prefers the active Teams turn's per-message thread; returns undefined
+   * if there is no thread to post to (e.g. a purely local terminal turn).
+   */
+  private activeReplyBinding(agentId: string): OnlineAgentBinding | undefined {
+    const activeTurn = this.pending.get(agentId);
+    if (activeTurn?.binding.threadRootId) return activeTurn.binding;
+    const b = this.bindings.find((x) => x.agentId === agentId && x.online);
+    return b?.threadRootId ? b : undefined;
+  }
+
+  /**
+   * Return the threadRootId of any unresolved pending interactive prompt for `agentId`,
+   * used to route in-thread replies back to a channel-wide listener without requiring
+   * a keyword match.
+   */
+  private pendingInteractionThread(agentId: string): string | undefined {
+    const app = this.pendingApprovals.get(agentId);
+    if (app && !app.resolved && app.binding.threadRootId) return app.binding.threadRootId;
+    const plan = this.pendingPlans.get(agentId);
+    if (plan && !plan.resolved && plan.binding.threadRootId) return plan.binding.threadRootId;
+    const q = this.pendingQuestions.get(agentId);
+    if (q && !q.resolved && q.binding.threadRootId) return q.binding.threadRootId;
+    const elicit = this.pendingElicitations.get(agentId);
+    if (elicit && !elicit.resolved && elicit.binding.threadRootId) return elicit.binding.threadRootId;
+    return undefined;
   }
 
   private findBinding(officeId: string, agentId: string): OnlineAgentBinding | undefined {
@@ -2828,6 +2920,7 @@ export class TeamsService {
   }
 
   private rememberThread(threadRootId: string): void {
+    if (!threadRootId) return;
     if (!this.knownThreads.some((t) => t.threadRootId === threadRootId)) {
       this.knownThreads.push({ threadRootId, noticePosted: false });
     }

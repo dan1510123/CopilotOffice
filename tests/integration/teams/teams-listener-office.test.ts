@@ -56,13 +56,22 @@ function makeHarness(settingsOverride: Partial<TeamsSettings> = {}) {
   };
 
   const submitted: Array<{ agentId: string; prompt: string }> = [];
+  const answeredQuestions: Array<{ agentId: string; answer: string }> = [];
+  const agentListeners: Array<(e: AgentEvent) => void> = [];
   const gateway: SessionGateway = {
     getSessionId: async (_o, a) => `session-${a}`,
     getSessionMeta: async () => ({ title: '' }),
     isAgentReady: async () => true,
     submitPrompt: async (_o, a, prompt) => { submitted.push({ agentId: a, prompt }); },
+    submitAnswer: async (_o, a, payload) => { answeredQuestions.push({ agentId: a, answer: payload.answer }); },
     setForwarding: () => {},
-    onAgentEvent: () => () => {},
+    onAgentEvent: (cb) => {
+      agentListeners.push(cb);
+      return () => {
+        const idx = agentListeners.indexOf(cb);
+        if (idx >= 0) agentListeners.splice(idx, 1);
+      };
+    },
     onSessionExit: () => () => {},
   };
 
@@ -75,7 +84,21 @@ function makeHarness(settingsOverride: Partial<TeamsSettings> = {}) {
     turnSettleMs: 5,
   });
 
-  return { service, graph, store, source, emitStatus, createThread, replied, submitted, inbound: () => emit };
+  return {
+    service,
+    graph,
+    store,
+    source,
+    emitStatus,
+    createThread,
+    replied,
+    submitted,
+    answeredQuestions,
+    inbound: () => emit,
+    emitAgentEvent: (e: AgentEvent) => {
+      for (const cb of agentListeners) cb(e);
+    },
+  };
 }
 
 function msg(overrides: Partial<InboundMessage>): InboundMessage {
@@ -340,5 +363,125 @@ describe('Teams listener office (spec 023)', () => {
     h.inbound()(msg({ threadRootId: 'rootSilent', content: 'silent join works' }));
     await tick();
     expect(h.submitted).toEqual([{ agentId: 'generalist', prompt: 'silent join works' }]);
+  });
+
+  describe('channel-wide listening (/l/channel/...)', () => {
+    const channelUrl =
+      'https://teams.microsoft.com/l/channel/19%3Aabc%40thread.tacv2/Agent%20Hub?groupId=team-1&tenantId=tenant-1';
+
+    it('registers silently on a channel link without creating a thread or posting channel spam', async () => {
+      const h = makeHarness();
+      await h.service.start();
+      const res = await h.service.register({
+        officeId: 'office-L', agentId: 'generalist', displayName: 'Gene', workingDir: '.',
+        listener: true, threadUrl: channelUrl, keywordGatingEnabled: false, keywords: [],
+      });
+      expect(res.success).toBe(true);
+      expect(h.createThread).not.toHaveBeenCalled();
+      expect(h.replied).toHaveLength(0);
+      expect(h.emitStatus).toHaveBeenCalledWith(expect.objectContaining({
+        agentId: 'generalist',
+        online: true,
+        channelListener: true,
+      }));
+
+      // Switching between channel-wide and thread-bound while connected is rejected.
+      const mismatch = await h.service.register({
+        officeId: 'office-L', agentId: 'generalist', displayName: 'Gene', workingDir: '.',
+        listener: true, threadUrl: threadUrl('rootOther'), keywordGatingEnabled: false, keywords: [],
+      });
+      expect(mismatch.success).toBe(false);
+      expect(mismatch.error).toContain('Disconnect');
+
+      // Going offline posts no notice and leaves no empty knownThreads.
+      await h.service.goOffline('office-L', 'generalist');
+      expect(h.replied).toHaveLength(0);
+      const saved = await h.store.load();
+      expect(saved.knownThreads).toHaveLength(0);
+    });
+
+    it('replies in each originating post or thread when gating is OFF', async () => {
+      const h = makeHarness({ ackEnabled: true });
+      await h.service.start();
+      await h.service.register({
+        officeId: 'office-L', agentId: 'generalist', displayName: 'Gene', workingDir: '.',
+        listener: true, threadUrl: channelUrl, keywordGatingEnabled: false, keywords: [],
+      });
+
+      // 1. Root-level channel post → ack & reply land in post-1's thread.
+      h.inbound()(msg({ messageId: 'post-1', threadRootId: '', content: 'first root post' }));
+      await tick();
+      expect(h.submitted).toEqual([{ agentId: 'generalist', prompt: 'first root post' }]);
+      expect(h.replied.some((r) => r.threadRootId === 'post-1' && r.html === 'ack')).toBe(true);
+
+      h.emitAgentEvent({ officeId: 'office-L', agentId: 'generalist', kind: 'message', content: 'reply to post 1' });
+      h.emitAgentEvent({ officeId: 'office-L', agentId: 'generalist', kind: 'turn-end' });
+      await tick();
+      expect(h.replied.some((r) => r.threadRootId === 'post-1' && r.html.includes('reply to post 1'))).toBe(true);
+
+      // 2. Reply inside an existing (foreign) channel thread → reply lands in thread-2.
+      h.inbound()(msg({ messageId: 'reply-2a', threadRootId: 'thread-2', content: 'follow up in thread 2' }));
+      await tick();
+      expect(h.submitted).toHaveLength(2);
+      h.emitAgentEvent({ officeId: 'office-L', agentId: 'generalist', kind: 'message', content: 'reply to thread 2' });
+      h.emitAgentEvent({ officeId: 'office-L', agentId: 'generalist', kind: 'turn-end' });
+      await tick();
+      expect(h.replied.some((r) => r.threadRootId === 'thread-2' && r.html.includes('reply to thread 2'))).toBe(true);
+    });
+
+    it('enforces keyword gating on both root posts and thread replies, while allowing pending ask_user answers without keywords', async () => {
+      const h = makeHarness();
+      await h.service.start();
+      await h.service.register({
+        officeId: 'office-L', agentId: 'debugger', displayName: 'Dan', workingDir: '.',
+        listener: true, threadUrl: channelUrl, keywordGatingEnabled: true, keywords: ['bug'],
+      });
+
+      // Non-matching root post and non-matching thread reply are ignored.
+      h.inbound()(msg({ messageId: 'p-skip', threadRootId: '', content: 'lunch plans?' }));
+      h.inbound()(msg({ messageId: 'r-skip', threadRootId: 'thread-x', content: 'sounds good' }));
+      await tick();
+      expect(h.submitted).toHaveLength(0);
+
+      // Matching root post dispatches and agent asks a question in that post's thread.
+      h.inbound()(msg({ messageId: 'p-bug', threadRootId: '', content: 'found a bug in auth' }));
+      await tick();
+      expect(h.submitted).toEqual([{ agentId: 'debugger', prompt: 'found a bug in auth' }]);
+
+      h.emitAgentEvent({
+        officeId: 'office-L',
+        agentId: 'debugger',
+        kind: 'ask-user',
+        askUser: {
+          toolId: 't1',
+          requestId: 'req-1',
+          question: 'Which env?',
+          options: [{ text: 'prod' }, { text: 'staging' }],
+          freeform: false,
+        },
+      });
+      await tick();
+      expect(h.replied.some((r) => r.threadRootId === 'p-bug' && r.html.includes('Which env?'))).toBe(true);
+
+      // Answer "A" in that thread has no keyword, yet resolves the pending ask_user!
+      h.inbound()(msg({ messageId: 'ans-1', threadRootId: 'p-bug', content: 'A' }));
+      await tick();
+      expect(h.answeredQuestions).toEqual([{ agentId: 'debugger', answer: 'prod' }]);
+      expect(h.submitted).toHaveLength(1);
+    });
+
+    it('intercepts slash commands for channel-wide listeners and replies in the originating thread', async () => {
+      const h = makeHarness();
+      await h.service.start();
+      await h.service.register({
+        officeId: 'office-L', agentId: 'generalist', displayName: 'Gene', workingDir: '.',
+        listener: true, threadUrl: channelUrl, keywordGatingEnabled: false, keywords: [],
+      });
+
+      h.inbound()(msg({ messageId: 'cmd-post', threadRootId: '', content: '/help' }));
+      await tick();
+      expect(h.submitted).toHaveLength(0);
+      expect(h.replied.some((r) => r.threadRootId === 'cmd-post' && r.html.includes('/help'))).toBe(true);
+    });
   });
 });

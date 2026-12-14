@@ -38,6 +38,7 @@ export function findBinding(
   threadRootId: string,
   bindings: OnlineAgentBinding[],
 ): OnlineAgentBinding | undefined {
+  if (!threadRootId) return undefined;
   return bindings.find(
     (b) => b.online && b.channelId === channelId && b.threadRootId === threadRootId,
   );
@@ -60,6 +61,25 @@ export function matchingKeywordBindings(
       b.channelId === channelId &&
       b.keywordGatingEnabled === true &&
       tokenMatch(content, b.keywords ?? []),
+  );
+}
+
+/**
+ * Listener office (spec 023): online channel-wide listener bindings in `channelId`.
+ * When `keywordGatingEnabled` is true, only messages that token-match `keywords` pass;
+ * when false/absent, every message in the channel passes.
+ */
+export function matchingChannelListeners(
+  channelId: string,
+  content: string,
+  bindings: OnlineAgentBinding[],
+): OnlineAgentBinding[] {
+  return bindings.filter(
+    (b) =>
+      b.online &&
+      b.channelId === channelId &&
+      b.channelListener === true &&
+      (!b.keywordGatingEnabled || tokenMatch(content, b.keywords ?? [])),
   );
 }
 

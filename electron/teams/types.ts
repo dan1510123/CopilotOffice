@@ -127,6 +127,12 @@ export interface OnlineAgentBinding {
    * reconnect) announcement message when binding to an existing thread.
    */
   initMessageDisabled?: boolean;
+  /**
+   * Listener office (spec 023): true when bound to a whole channel (`/l/channel/...`)
+   * rather than a single thread. `threadRootId` is empty on the stored binding, and each
+   * inbound post/reply dispatches with a per-turn reply thread (`msg.threadRootId || msg.messageId`).
+   */
+  channelListener?: boolean;
 }
 
 /**
@@ -319,6 +325,8 @@ export interface OnlineAgentStatus {
    *  session even when the agent belongs to a non-current office (whose roster
    *  is not in the active global AGENTS list). */
   workingDir: string;
+  /** True when bound to a whole channel rather than a single thread (spec 023). */
+  channelListener?: boolean;
 }
 
 /** Normalized inbound message under evaluation (not persisted). */

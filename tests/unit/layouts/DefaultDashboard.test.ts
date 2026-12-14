@@ -535,6 +535,15 @@ describe('DefaultDashboard — user flag (Needs attention) marker', () => {
     configured.teamsOnlineAgentIds = new Set(['a1']);
     expect(defaultDashboard.renderCards(configured)).toContain('Teams Listening');
     expect(defaultDashboard.renderCards(configured)).not.toContain('Teams Online');
+    expect(defaultDashboard.renderCards(configured)).toContain('Teams thread connected');
+
+    // Channel-wide listener shows "Teams channel connected" / "Teams channel reconnecting".
+    configured.office!.config.teamsAgents!.a1.threadUrl =
+      'https://teams.microsoft.com/l/channel/19%3Aabc%40thread.tacv2/General?groupId=team-1';
+    expect(defaultDashboard.renderCards(configured)).toContain('Teams channel connected');
+    configured.teamsHealthByAgent = new Map([['a1', 'disconnected']]);
+    expect(defaultDashboard.renderCards(configured)).toContain('Teams channel reconnecting');
+    configured.teamsHealthByAgent = undefined;
 
     const unconfigured = flagCtx(false);
     unconfigured.teamsEnabled = true;

@@ -73,7 +73,12 @@ export class OfficeListenerOverlay {
           const gating = cfg?.keywordGatingEnabled ?? false;
           const ackDisabled = cfg?.ackDisabled ?? false;
           const initMessageDisabled = cfg?.initMessageDisabled ?? false;
-          const configured = !!cfg?.threadUrl?.trim();
+          const rawUrl = cfg?.threadUrl?.trim() ?? '';
+          const configured = !!rawUrl;
+          const isChannelUrl = /\/l\/channel\//i.test(rawUrl);
+          const statusBadge = configured
+            ? `<span style="font-size: 10px; color: #54bd83; white-space: nowrap;">● ${isChannelUrl ? 'Channel set' : 'Thread set'}</span>`
+            : '<span style="font-size: 10px; color: var(--co-text-muted); white-space: nowrap;">Not set</span>';
           const name = agentNames.get(aid);
           return `
             <div class="osp-ta-row" data-agent="${escapeHtml(aid)}" style="
@@ -84,11 +89,11 @@ export class OfficeListenerOverlay {
                 <div style="font-size: 12px; font-weight: 600; color: var(--co-text-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
                   ${name ? `${escapeHtml(name)} <span style="font-weight: 400; color: var(--co-text-muted);">(${escapeHtml(aid)})</span>` : escapeHtml(aid)}
                 </div>
-                ${configured ? '<span style="font-size: 10px; color: #54bd83; white-space: nowrap;">● Thread set</span>' : '<span style="font-size: 10px; color: var(--co-text-muted); white-space: nowrap;">Not set</span>'}
+                ${statusBadge}
               </div>
               <div>
-                <div style="font-size: 10px; color: var(--co-text-muted); margin-bottom: 3px;">Teams thread link</div>
-                <input class="osp-ta-thread" type="text" value="${threadVal}" placeholder="https://teams.microsoft.com/l/message/..." style="
+                <div style="font-size: 10px; color: var(--co-text-muted); margin-bottom: 3px;">Teams thread or channel link</div>
+                <input class="osp-ta-thread" type="text" value="${threadVal}" placeholder="https://teams.microsoft.com/l/message/... or .../l/channel/..." style="
                   width: 100%; padding: 6px 8px; background: var(--co-bg-inset); border: 1px solid var(--co-border);
                   border-radius: 6px; color: var(--co-text-strong); font-family: inherit; font-size: 11px; box-sizing: border-box;
                 " />
@@ -120,7 +125,7 @@ export class OfficeListenerOverlay {
         <div>
           <h2 style="margin: 0 0 4px; font-size: 16px; color: var(--co-heading);">Teams Office Listeners — ${escapeHtml(office.name)}</h2>
           <p style="margin: 0; font-size: 11px; color: var(--co-text-secondary);">
-            Assign an existing Teams channel message/thread link per agent. <b>gate</b> = keyword-only · <b>no ack</b> = skip ack · <b>no init</b> = join silently.
+            Assign a Teams thread link (<code>/l/message/...</code>) or channel link (<code>/l/channel/...</code>) per agent. <b>gate</b> = keyword-only · <b>no ack</b> = skip ack · <b>no init</b> = join silently.
           </p>
         </div>
         <button class="olo-close" style="background: none; border: none; color: var(--co-text-muted); font-size: 18px; cursor: pointer; padding: 2px 6px;">✕</button>

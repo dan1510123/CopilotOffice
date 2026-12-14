@@ -1270,13 +1270,13 @@ export class TerminalOverlay {
       return;
     }
     this.setTeamsButtonState(false);
-    // Listener office (spec 023): a thread must be defined before enabling.
+    // Listener office (spec 023): a thread or channel link must be defined before enabling.
     if (res?.error === 'no-thread') {
-      showClipboardToast('Define a Teams thread for this agent first (Office Settings → Teams listener).', 'error');
+      showClipboardToast('Define a Teams thread or channel link for this agent first (Office Settings → Configure Listeners).', 'error');
       return;
     }
     if (res?.error === 'invalid-thread-link') {
-      showClipboardToast('That Teams thread link is invalid — copy a message/thread link from the channel.', 'error');
+      showClipboardToast('That Teams link is invalid — copy a channel (/l/channel/...) or message/thread (/l/message/...) link.', 'error');
       return;
     }
     // No channel configured → route the user to the Teams settings overlay (FR-004).
