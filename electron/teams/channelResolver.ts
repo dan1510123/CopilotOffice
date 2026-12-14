@@ -60,6 +60,7 @@ export function matchingKeywordBindings(
       b.online &&
       b.channelId === channelId &&
       b.keywordGatingEnabled === true &&
+      !b.spawnedFromChannelListener &&
       tokenMatch(content, b.keywords ?? []),
   );
 }

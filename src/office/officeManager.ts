@@ -32,6 +32,10 @@ export interface TeamsAgentConfig {
   ackDisabled: boolean;
   /** When true, joining an existing thread skips the initial online/reconnect announcement (spec 023). */
   initMessageDisabled?: boolean;
+  /** Optional context prompt prepended once to the first message of each new channel thread (spec 023). */
+  initialPrompt?: string;
+  /** Dedicated thread assigned by a channel listener; excluded from root-post fan-out. */
+  spawnedFromChannelListener?: boolean;
 }
 
 export interface SeatedAgent {
@@ -63,6 +67,8 @@ export interface OfficeConfig {
   teamsListener?: boolean;
   /** Listener office (spec 023): durable per-agent thread + keyword config, keyed by agentId. */
   teamsAgents?: Record<string, TeamsAgentConfig>;
+  /** Assigned threads already copied into configuration, including rows subsequently edited or reset. */
+  teamsListenerAssignments?: Record<string, string>;
   /**
    * Persisted "needs user review" markers (Done / Waiting) that survive an app
    * restart. Keyed by agentId. Recorded when an agent enters a review-required
@@ -180,6 +186,10 @@ export class OfficeManager {
   getAllOffices(): OfficeConfig[] {
     return Array.from(this.offices.values()).map(o => o.config);
   }
+
+  whenLoaded(): Promise<void> {
+    return this.durableLoadPromise;
+  }
   
   getOffice(officeId: string): OfficeData | undefined {
     return this.offices.get(officeId);
@@ -278,7 +288,7 @@ export class OfficeManager {
   }
   
   // Update office config
-  updateOffice(officeId: string, updates: Partial<Pick<OfficeConfig, 'name' | 'workingDirectory' | 'layout' | 'teamsChannelUrl' | 'teamsMentionType' | 'teamsMentionValue' | 'teamsListener' | 'teamsAgents'>>): boolean {
+  updateOffice(officeId: string, updates: Partial<Pick<OfficeConfig, 'name' | 'workingDirectory' | 'layout' | 'teamsChannelUrl' | 'teamsMentionType' | 'teamsMentionValue' | 'teamsListener' | 'teamsAgents' | 'teamsListenerAssignments'>>): boolean {
     const office = this.offices.get(officeId);
     if (!office) return false;
     
@@ -290,6 +300,7 @@ export class OfficeManager {
     if (updates.teamsMentionValue !== undefined) office.config.teamsMentionValue = updates.teamsMentionValue;
     if (updates.teamsListener !== undefined) office.config.teamsListener = updates.teamsListener;
     if (updates.teamsAgents !== undefined) office.config.teamsAgents = updates.teamsAgents;
+    if (updates.teamsListenerAssignments !== undefined) office.config.teamsListenerAssignments = updates.teamsListenerAssignments;
     
     this.saveToStorage();
     this.onOfficesUpdated?.();

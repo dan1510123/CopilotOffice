@@ -2256,6 +2256,7 @@ async function handleMessage(msg: MainToServer): Promise<void> {
       }
       officeData.sessionMeta.set(agentId, existing);
       await saveOfficeSessionFile(officeId);
+      send({ type: 'session-meta-updated', agentId, officeId, meta: { ...existing } });
       send({ type: 'response', requestId: msg.requestId, result: { success: true } });
       break;
     }

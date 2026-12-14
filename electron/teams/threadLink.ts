@@ -60,3 +60,15 @@ export function parseThreadLink(url: string): ThreadCoords | null {
 
   return { teamId, channelId, tenantId, threadRootId };
 }
+
+/** Build a canonical Teams channel message/thread deep-link that round-trips through {@link parseThreadLink}. */
+export function formatThreadLink(coords: ThreadCoords): string {
+  const channelEnc = encodeURIComponent(coords.channelId);
+  const rootEnc = encodeURIComponent(coords.threadRootId);
+  const params = new URLSearchParams({
+    tenantId: coords.tenantId,
+    groupId: coords.teamId,
+    parentMessageId: coords.threadRootId,
+  });
+  return `https://teams.microsoft.com/l/message/${channelEnc}/${rootEnc}?${params.toString()}`;
+}

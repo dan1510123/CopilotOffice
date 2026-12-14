@@ -85,4 +85,17 @@ describe('matchingKeywordBindings (spec 023)', () => {
     const dan = binding({ keywordGatingEnabled: true, keywords: ['deploy'] });
     expect(matchingKeywordBindings('chanA', 'redeployment', [dan])).toEqual([]);
   });
+
+  it('excludes dedicated-thread bindings spawned by a channel listener from future root-post fan-out', () => {
+    const manual = binding({ agentId: 'debugger', keywordGatingEnabled: true, keywords: ['bug'] });
+    const spawned = binding({
+      agentId: 'admin',
+      threadRootId: 'root-spawned',
+      keywordGatingEnabled: true,
+      keywords: ['bug'],
+      spawnedFromChannelListener: true,
+    });
+    const matches = matchingKeywordBindings('chanA', 'another bug arrived', [manual, spawned]);
+    expect(matches.map((b) => b.agentId)).toEqual(['debugger']);
+  });
 });

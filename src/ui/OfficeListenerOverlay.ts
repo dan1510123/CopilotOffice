@@ -13,7 +13,7 @@ import { injectUiKit, uiButtonClass } from './uiKit';
 export interface OfficeListenerOverlayCallbacks {
   onOpen?: () => void;
   onClose?: () => void;
-  onSaved?: (officeId: string, teamsAgents: Record<string, TeamsAgentConfig>) => void;
+  onSaved?: (officeId: string, teamsAgents: Record<string, TeamsAgentConfig>, editedAgentIds: ReadonlySet<string>, original: Record<string, TeamsAgentConfig>) => void;
 }
 
 function escapeHtml(s: string): string {
@@ -70,6 +70,7 @@ export class OfficeListenerOverlay {
           const cfg = existingTeamsAgents[aid];
           const threadVal = escapeHtml(cfg?.threadUrl ?? '');
           const kwVal = escapeHtml((cfg?.keywords ?? []).join(', '));
+          const initialPromptVal = escapeHtml(cfg?.initialPrompt ?? '');
           const gating = cfg?.keywordGatingEnabled ?? false;
           const ackDisabled = cfg?.ackDisabled ?? false;
           const initMessageDisabled = cfg?.initMessageDisabled ?? false;
@@ -77,8 +78,8 @@ export class OfficeListenerOverlay {
           const configured = !!rawUrl;
           const isChannelUrl = /\/l\/channel\//i.test(rawUrl);
           const statusBadge = configured
-            ? `<span style="font-size: 10px; color: #54bd83; white-space: nowrap;">● ${isChannelUrl ? 'Channel set' : 'Thread set'}</span>`
-            : '<span style="font-size: 10px; color: var(--co-text-muted); white-space: nowrap;">Not set</span>';
+            ? `<span class="osp-ta-status" style="font-size: 10px; color: #54bd83; white-space: nowrap;">● ${isChannelUrl ? 'Channel set' : 'Thread set'}</span>`
+            : '<span class="osp-ta-status" style="font-size: 10px; color: var(--co-text-muted); white-space: nowrap;">Not set</span>';
           const name = agentNames.get(aid);
           return `
             <div class="osp-ta-row" data-agent="${escapeHtml(aid)}" style="
@@ -89,7 +90,10 @@ export class OfficeListenerOverlay {
                 <div style="font-size: 12px; font-weight: 600; color: var(--co-text-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
                   ${name ? `${escapeHtml(name)} <span style="font-weight: 400; color: var(--co-text-muted);">(${escapeHtml(aid)})</span>` : escapeHtml(aid)}
                 </div>
-                ${statusBadge}
+                <div style="display: flex; align-items: center; gap: 8px; flex-shrink: 0;">
+                  ${statusBadge}
+                  <button type="button" class="osp-ta-reset ${uiButtonClass('ghost')}" style="padding: 2px 7px; font-size: 10px;" title="Clear this agent's listener configuration">Reset</button>
+                </div>
               </div>
               <div>
                 <div style="font-size: 10px; color: var(--co-text-muted); margin-bottom: 3px;">Teams thread or channel link</div>
@@ -104,6 +108,13 @@ export class OfficeListenerOverlay {
                   width: 100%; padding: 6px 8px; background: var(--co-bg-inset); border: 1px solid var(--co-border);
                   border-radius: 6px; color: var(--co-text-secondary); font-family: inherit; font-size: 11px; box-sizing: border-box;
                 " />
+              </div>
+              <div>
+                <div style="font-size: 10px; color: var(--co-text-muted); margin-bottom: 3px;">Initial thread prompt (optional — prepended to new channel threads)</div>
+                <textarea class="osp-ta-initial-prompt" rows="2" placeholder="Context instructions for new threads in this channel..." style="
+                  width: 100%; padding: 6px 8px; background: var(--co-bg-inset); border: 1px solid var(--co-border);
+                  border-radius: 6px; color: var(--co-text-secondary); font-family: inherit; font-size: 11px; box-sizing: border-box; resize: vertical;
+                ">${initialPromptVal}</textarea>
               </div>
               <div style="display: flex; gap: 14px; align-items: center; flex-wrap: wrap; padding-top: 2px;">
                 <label title="Only respond when a message matches one of the keywords" style="font-size: 11px; color: var(--co-text-secondary); display: flex; gap: 5px; align-items: center; cursor: pointer;">
@@ -136,11 +147,51 @@ export class OfficeListenerOverlay {
       ">
         ${rowsHtml}
       </div>
-      <div style="padding: 14px 22px; border-top: 1px solid var(--co-border); display: flex; justify-content: flex-end; gap: 10px;">
-        <button class="olo-cancel ${uiButtonClass('ghost')}">Cancel</button>
-        <button class="olo-save ${uiButtonClass('primary')}">💾 Save Listeners</button>
+      <div style="padding: 14px 22px; border-top: 1px solid var(--co-border); display: flex; justify-content: space-between; align-items: center; gap: 10px;">
+        <button type="button" class="olo-reset-all ${uiButtonClass('danger')}" title="Clear listener configuration for all agents in this office">Reset All</button>
+        <div style="display: flex; gap: 10px;">
+          <button type="button" class="olo-cancel ${uiButtonClass('ghost')}">Cancel</button>
+          <button type="button" class="olo-save ${uiButtonClass('primary')}">💾 Save Listeners</button>
+        </div>
       </div>
     `;
+
+    const editedAgentIds = new Set<string>();
+    const markEdited = (row: HTMLElement): void => {
+      const agentId = row.dataset.agent;
+      if (agentId) editedAgentIds.add(agentId);
+    };
+    const clearRow = (row: HTMLElement): void => {
+      markEdited(row);
+      const threadInput = row.querySelector('.osp-ta-thread') as HTMLInputElement | null;
+      const kwInput = row.querySelector('.osp-ta-keywords') as HTMLInputElement | null;
+      const promptInput = row.querySelector('.osp-ta-initial-prompt') as HTMLTextAreaElement | null;
+      const gateInput = row.querySelector('.osp-ta-gating') as HTMLInputElement | null;
+      const ackInput = row.querySelector('.osp-ta-ack-disabled') as HTMLInputElement | null;
+      const initInput = row.querySelector('.osp-ta-init-disabled') as HTMLInputElement | null;
+      const statusEl = row.querySelector('.osp-ta-status') as HTMLElement | null;
+      if (threadInput) threadInput.value = '';
+      if (kwInput) kwInput.value = '';
+      if (promptInput) promptInput.value = '';
+      if (gateInput) gateInput.checked = false;
+      if (ackInput) ackInput.checked = false;
+      if (initInput) initInput.checked = false;
+      if (statusEl) {
+        statusEl.textContent = 'Not set';
+        statusEl.style.color = 'var(--co-text-muted)';
+      }
+    };
+
+    for (const row of Array.from(panel.querySelectorAll('.osp-ta-row')) as HTMLElement[]) {
+      row.addEventListener('input', () => markEdited(row));
+      row.addEventListener('change', () => markEdited(row));
+      row.querySelector('.osp-ta-reset')?.addEventListener('click', () => clearRow(row));
+    }
+    panel.querySelector('.olo-reset-all')?.addEventListener('click', () => {
+      for (const row of Array.from(panel.querySelectorAll('.osp-ta-row')) as HTMLElement[]) {
+        clearRow(row);
+      }
+    });
 
     panel.querySelector('.olo-close')?.addEventListener('click', () => this.close());
     panel.querySelector('.olo-cancel')?.addEventListener('click', () => this.close());
@@ -152,14 +203,24 @@ export class OfficeListenerOverlay {
         const threadUrl = (row.querySelector('.osp-ta-thread') as HTMLInputElement | null)?.value.trim() ?? '';
         const kwRaw = (row.querySelector('.osp-ta-keywords') as HTMLInputElement | null)?.value ?? '';
         const keywords = kwRaw.split(',').map((k) => k.trim()).filter(Boolean);
+        const initialPrompt = (row.querySelector('.osp-ta-initial-prompt') as HTMLTextAreaElement | null)?.value.trim() ?? '';
         const keywordGatingEnabled = (row.querySelector('.osp-ta-gating') as HTMLInputElement | null)?.checked ?? false;
         const ackDisabled = (row.querySelector('.osp-ta-ack-disabled') as HTMLInputElement | null)?.checked ?? false;
         const initMessageDisabled = (row.querySelector('.osp-ta-init-disabled') as HTMLInputElement | null)?.checked ?? false;
-        if (threadUrl || keywords.length > 0 || keywordGatingEnabled || ackDisabled || initMessageDisabled) {
-          teamsAgents[aid] = { threadUrl, keywords, keywordGatingEnabled, ackDisabled, initMessageDisabled };
+        if (threadUrl || keywords.length > 0 || initialPrompt || keywordGatingEnabled || ackDisabled || initMessageDisabled) {
+          teamsAgents[aid] = {
+            threadUrl,
+            keywords,
+            keywordGatingEnabled,
+            ackDisabled,
+            initMessageDisabled,
+            ...(initialPrompt ? { initialPrompt } : {}),
+            ...(existingTeamsAgents[aid]?.spawnedFromChannelListener && existingTeamsAgents[aid].threadUrl === threadUrl
+              ? { spawnedFromChannelListener: true } : {}),
+          };
         }
       }
-      this.callbacks.onSaved?.(office.id, teamsAgents);
+      this.callbacks.onSaved?.(office.id, teamsAgents, editedAgentIds, existingTeamsAgents);
       this.close();
     });
 

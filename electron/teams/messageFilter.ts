@@ -2,7 +2,9 @@
 //
 // Order: dedup(messageId) → marker-drop(app self-post) → stale(compose-time skew)
 //   → channel-in-active-set → classifyThread(bound|orphaned|foreign) → injection-scan
-//   → decision. Orphaned known-thread → one-time inactive notice. Foreign/root → ignore.
+//   → decision. Orphaned known-thread → one-time inactive notice. Foreign thread replies
+//   are ignored, including channel-wide listeners (root posts only). Bound thread replies
+//   remain available to existing-thread listeners and pending-interaction resolvers.
 
 import type {
   InboundMessage,
@@ -104,13 +106,14 @@ export class MessageFilter {
     const active = activeChannelSet(bindings);
     if (!active.has(msg.channelId)) return { action: 'ignore', reason: 'inactive-channel' };
 
-    // A root-level message (no thread id): spec 023 listener-office routing. Fan out to:
+    // Root posts may omit the thread id or report their own message id as the root.
+    // Spec 023 listener-office routing fans these out to:
     //  1. every online channel-wide listener in this channel (all posts when gating is off,
     //     or keyword-matching posts when gating is on), and
     //  2. every online, keyword-gated thread-bound agent whose keywords token-match the text.
     // A root message can never be a reply to a pending ask_user/approval/plan, so this
     // is always a brand-new prompt. No match ⇒ ignore (silent — account-wide firehose).
-    if (!msg.threadRootId) {
+    if (!msg.threadRootId || msg.threadRootId === msg.messageId) {
       const channelMatches = matchingChannelListeners(msg.channelId, msg.content, bindings);
       const keywordMatches = matchingKeywordBindings(msg.channelId, msg.content, bindings);
       const seenKeys = new Set<string>();
@@ -135,20 +138,7 @@ export class MessageFilter {
     // 5. classify
     const classification = classifyThread(msg.channelId, msg.threadRootId, bindings, knownThreads);
     if (classification === 'foreign') {
-      const channelMatches = matchingChannelListeners(msg.channelId, msg.content, bindings);
-      if (channelMatches.length === 0) {
-        return { action: 'ignore', classification, reason: 'foreign-thread' };
-      }
-      if (scanInjection(msg.content)) {
-        return { action: 'ignore', classification, reason: 'injection-blocked' };
-      }
-      const allKeywords = channelMatches.flatMap((b) => b.keywords ?? []);
-      return {
-        action: 'dispatch',
-        classification: 'bound',
-        bindings: channelMatches,
-        matchedKeywords: matchedKeywords(msg.content, allKeywords),
-      };
+      return { action: 'ignore', classification, reason: 'foreign-thread' };
     }
     if (classification === 'orphaned') {
       return { action: 'orphaned-notice', classification, reason: 'orphaned-thread' };

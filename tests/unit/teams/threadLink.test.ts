@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseThreadLink } from '../../../electron/teams/threadLink';
+import { formatThreadLink, parseThreadLink } from '../../../electron/teams/threadLink';
 
 const CHANNEL = '19%3A0123456789abcdef0123456789abcdef%40thread.tacv2';
 const DECODED_CHANNEL = '19:0123456789abcdef0123456789abcdef@thread.tacv2';
@@ -50,5 +50,16 @@ describe('parseThreadLink', () => {
   it('returns null when the channel id is not channel-shaped', () => {
     const url = 'https://teams.microsoft.com/l/message/48%3Anotes/1700000000000?groupId=g&tenantId=t';
     expect(parseThreadLink(url)).toBeNull();
+  });
+
+  it('formatThreadLink round-trips through parseThreadLink', () => {
+    const coords = {
+      teamId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+      channelId: DECODED_CHANNEL,
+      tenantId: '00000000-0000-0000-0000-000000000000',
+      threadRootId: '1700000000000',
+    };
+    const formatted = formatThreadLink(coords);
+    expect(parseThreadLink(formatted)).toEqual(coords);
   });
 });

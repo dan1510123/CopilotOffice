@@ -7,6 +7,7 @@ function makeRelay(overrides: Partial<TerminalRelayLike> = {}): TerminalRelayLik
   return {
     mainGetSessionId: vi.fn(async () => 'session-1'),
     mainGetSessionMeta: vi.fn(async () => ({ title: 'T' })),
+    mainSetSessionMeta: vi.fn(async () => ({ success: true })),
     mainWrite: vi.fn(async () => ({ success: true })),
     mainSubmitPrompt: vi.fn(async () => ({ success: true })),
     mainSubmitAnswer: vi.fn(async () => ({ success: true })),
@@ -38,6 +39,25 @@ describe('RelaySessionGateway.submitPrompt', () => {
     expect(relay.mainSetAgentForwarding).toHaveBeenCalledWith('office-0', 'generalist', true);
     gw.setForwarding('office-0', 'generalist', false);
     expect(relay.mainSetAgentForwarding).toHaveBeenCalledWith('office-0', 'generalist', false);
+  });
+});
+
+describe('RelaySessionGateway.setSessionTitle', () => {
+  it('persists the explicit session title through the terminal relay', async () => {
+    const relay = makeRelay();
+    const gw = new RelaySessionGateway(relay);
+    await gw.setSessionTitle('office-0', 'generalist', 'help with this issue');
+    expect(relay.mainSetSessionMeta).toHaveBeenCalledWith('office-0', 'generalist', {
+      title: 'help with this issue',
+    });
+  });
+
+  it('throws when the relay cannot persist the title', async () => {
+    const relay = makeRelay({
+      mainSetSessionMeta: vi.fn(async () => ({ success: false, error: 'write failed' })),
+    });
+    const gw = new RelaySessionGateway(relay);
+    await expect(gw.setSessionTitle('o', 'a', 'title')).rejects.toThrow('write failed');
   });
 });
 

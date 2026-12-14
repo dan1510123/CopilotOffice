@@ -133,6 +133,22 @@ describe('MessageFilter pipeline', () => {
     expect(r.classification).toBe('foreign');
   });
 
+  it('ignores foreign thread replies even for a channel-wide listener', () => {
+    const f = new MessageFilter();
+    const channelListener = binding({
+      channelListener: true,
+      threadRootId: '',
+      keywordGatingEnabled: false,
+    });
+    const r = f.evaluate(
+      msg({ messageId: 'reply-x', threadRootId: 'foreign-thread' }),
+      [channelListener],
+      [],
+    );
+    expect(r.action).toBe('ignore');
+    expect(r.reason).toBe('foreign-thread');
+  });
+
   it('blocks prompt-injection content on a bound thread', () => {
     const f = new MessageFilter();
     const r = f.evaluate(
@@ -160,6 +176,27 @@ describe('MessageFilter — spec 023 root-message keyword fan-out', () => {
   function rootMsg(overrides: Partial<InboundMessage> = {}): InboundMessage {
     return msg({ threadRootId: '', messageId: `r-${Math.random()}`, ...overrides });
   }
+
+  it('routes a self-rooted Trouter root post but ignores a reply with a distinct message id', () => {
+    const listener = binding({
+      channelListener: true, threadRootId: '',
+      keywordGatingEnabled: true, keywords: ['help'],
+    });
+    const f = new MessageFilter();
+    const root = f.evaluate(rootMsg({
+      messageId: 'root-post', threadRootId: 'root-post',
+      content: 'help with this issue',
+    }), [listener], known);
+    expect(root.action).toBe('dispatch');
+    expect(root.bindings).toEqual([listener]);
+
+    const reply = f.evaluate(msg({
+      messageId: 'reply-post', threadRootId: 'root-post',
+      content: 'help with this issue',
+    }), [listener], known);
+    expect(reply.action).toBe('ignore');
+    expect(reply.reason).toBe('foreign-thread');
+  });
 
   it('fans out a root message to every gated agent whose keyword matches', () => {
     const dan = binding({

@@ -133,6 +133,17 @@ export interface OnlineAgentBinding {
    * inbound post/reply dispatches with a per-turn reply thread (`msg.threadRootId || msg.messageId`).
    */
   channelListener?: boolean;
+  /**
+   * Listener office (spec 023): optional context prompt configured on a channel listener
+   * and prepended once to the first message of each newly triggered channel thread.
+   */
+  initialPrompt?: string;
+  /**
+   * Listener office (spec 023): true when this dedicated-thread binding was auto-spawned
+   * by a channel-wide listener. Spawned bindings still enforce their inherited keyword gate
+   * inside their own thread, but are excluded from future channel root-post fan-out.
+   */
+  spawnedFromChannelListener?: boolean;
 }
 
 /**
@@ -163,6 +174,10 @@ export interface TeamsAgentConfig {
   ackDisabled: boolean;
   /** When true, joining an existing thread does not post the initial online/reconnect announcement. */
   initMessageDisabled?: boolean;
+  /** Optional context prompt prepended to the first message of each new channel thread. */
+  initialPrompt?: string;
+  /** Dedicated thread assigned by a channel listener; never receives root-post fan-out. */
+  spawnedFromChannelListener?: boolean;
 }
 
 /** A thread the app has ever created (retained beyond binding removal). */
@@ -327,13 +342,15 @@ export interface OnlineAgentStatus {
   workingDir: string;
   /** True when bound to a whole channel rather than a single thread (spec 023). */
   channelListener?: boolean;
+  /** Current settings of an automatically assigned thread, for office-config synchronization. */
+  listenerConfig?: TeamsAgentConfig;
 }
 
 /** Normalized inbound message under evaluation (not persisted). */
 export interface InboundMessage {
   messageId: string;
   channelId: string;
-  /** Extracted from conversationid `;messageid=` suffix; empty for root posts. */
+  /** Thread root id; root posts may omit it or report their own messageId. */
   threadRootId: string;
   senderName: string;
   /**

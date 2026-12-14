@@ -8,7 +8,7 @@ import { MeetingScene } from './scenes/MeetingScene';
 import { OfficeShortcutListener } from './input/OfficeShortcutListener';
 import { officeManager, OfficeLayout, OfficeData, type TeamsAgentConfig } from './office/officeManager';
 import { buildAgentCatalog } from './office/agentCatalog';
-import { listenerRegistration } from './office/teamsListenerConfig';
+import { listenerRegistration, mergeListenerEdits, syncedSpawnedListenerConfig } from './office/teamsListenerConfig';
 import { resolveOfficeAgentWorkingDir } from './office/launchWorkingDir';
 import { SessionMetaRefresh } from './office/sessionMetaRefresh';
 import { AGENTS, AgentConfig, swapActiveAgents, restoreSeatedReserveAgents, ARCHITECT_AGENT_ID } from './config/agents';
@@ -21,7 +21,6 @@ import { showClipboardToast } from './ui/clipboardToast';
 import { beginOtherTitleEditOnPointerDown, replaceWithSessionTitleInput } from './ui/sessionTitleEditor';
 import { NotificationService } from './ui/NotificationService';
 import { NotificationNavigator } from './ui/NotificationNavigator';
-import { buildAgentCatalog } from './office/agentCatalog';
 import type { NotificationTarget } from './util/notificationTarget';
 import { SettingsPanel } from './ui/SettingsPanel';
 import { TeamsSettingsOverlay } from './ui/TeamsSettingsOverlay';
@@ -2283,7 +2282,16 @@ const teamsSettingsOverlay = new TeamsSettingsOverlay({
 const officeListenerOverlay = new OfficeListenerOverlay({
   onOpen: () => { phaserGameRef?.events.emit('settings:open'); },
   onClose: () => { phaserGameRef?.events.emit('settings:close'); },
-  onSaved: (officeId, teamsAgents) => {
+  onSaved: (officeId, edited, editedAgentIds, original) => {
+    const office = officeManager.getOffice(officeId)?.config;
+    if (!office) return;
+    let teamsAgents: Record<string, TeamsAgentConfig>;
+    try {
+      teamsAgents = mergeListenerEdits(office.teamsAgents ?? {}, edited, editedAgentIds, original);
+    } catch (error) {
+      showClipboardToast((error as Error).message, 'error');
+      return;
+    }
     officeManager.updateOffice(officeId, { teamsListener: true, teamsAgents });
     renderOfficeTabs();
     updateTerminalContent();
@@ -2686,6 +2694,7 @@ const teamsBoundAgentIds = new Set<string>();
 /** Refresh the cached Teams feature flag + online set, then re-render if changed. */
 async function refreshTeamsDashboardState(): Promise<void> {
   if (!window.copilotBridge?.teamsGetSettings) return;
+  await officeManager.whenLoaded();
   try {
     const settingsRes = await window.copilotBridge.teamsGetSettings();
     const settings = settingsRes?.success ? (settingsRes.settings as { enabled?: boolean; defaultChannelUrl?: string }) : undefined;
@@ -2706,6 +2715,12 @@ async function refreshTeamsDashboardState(): Promise<void> {
     teamsHealthByAgent.clear();
     if (statusRes?.success) {
       for (const b of statusRes.bindings) {
+        const office = officeManager.getOffice(b.officeId)?.config;
+        const teamsAgents = office ? syncedSpawnedListenerConfig(office, b) : null;
+        if (teamsAgents && b.listenerConfig) officeManager.updateOffice(b.officeId, {
+          teamsAgents,
+          teamsListenerAssignments: { ...office?.teamsListenerAssignments, [b.agentId]: b.listenerConfig.threadUrl },
+        });
         if (b.officeId !== officeManager.currentOfficeId) continue;
         teamsBoundAgentIds.add(b.agentId);
         teamsHealthByAgent.set(b.agentId, b.health);
@@ -3204,6 +3219,21 @@ function setupTerminalClickHandler() {
       return;
     }
 
+    const listenerResetAllBtn = target.closest('.listener-reset-all-btn');
+    if (listenerResetAllBtn) {
+      e.stopPropagation();
+      void resetAllListenerAgentsFromOverview();
+      return;
+    }
+
+    const listenerResetBtn = target.closest('.session-listener-reset-btn');
+    if (listenerResetBtn) {
+      e.stopPropagation();
+      const agentId = (listenerResetBtn as HTMLElement).dataset.agent;
+      if (agentId) void resetListenerAgentFromOverview(agentId);
+      return;
+    }
+
     // Handle session meta panel interactions (prevent card open)
     const metaPanel = target.closest('.session-meta-panel');
     if (metaPanel) {
@@ -3251,11 +3281,76 @@ function setupTerminalClickHandler() {
   });
 }
 
+function clearAgentListenerConfig(officeId: string, agentId: string): void {
+  const office = officeManager.getOffice(officeId)?.config;
+  if (!office?.teamsAgents || !(agentId in office.teamsAgents)) return;
+  const nextAgents = { ...office.teamsAgents };
+  delete nextAgents[agentId];
+  officeManager.updateOffice(officeId, { teamsAgents: nextAgents });
+}
+
+async function disconnectAndClearListenerIfListening(officeId: string, agentId: string): Promise<void> {
+  const isListening = teamsOnlineAgentIds.has(agentId) || teamsBoundAgentIds.has(agentId);
+  if (!isListening) return;
+  try {
+    await window.copilotBridge?.teamsStop?.({ officeId, agentId });
+  } catch (error) {
+    console.warn(`[Office] Failed to stop Teams listener for ${agentId}:`, error);
+  }
+  clearAgentListenerConfig(officeId, agentId);
+}
+
+async function resetListenerAgentFromOverview(agentId: string): Promise<void> {
+  if (!window.copilotBridge) return;
+  const officeId = officeManager.currentOfficeId || 'office-0';
+  const office = officeManager.getOffice(officeId);
+  if (teamsOnlineAgentIds.has(agentId) || teamsBoundAgentIds.has(agentId)) {
+    try {
+      await window.copilotBridge.teamsStop?.({ officeId, agentId });
+    } catch (error) {
+      console.warn(`[Office] Failed to stop Teams listener for ${agentId}:`, error);
+    }
+  }
+  clearAgentListenerConfig(officeId, agentId);
+  if (office?.agents.get(agentId)?.state === 'active') {
+    await closeSessionFromOverview(agentId);
+  } else {
+    updateStatusBar();
+    updateTerminalContent();
+  }
+  phaserGameRef?.events.emit('agent:status:changed', agentId);
+}
+
+async function resetAllListenerAgentsFromOverview(): Promise<void> {
+  if (!window.copilotBridge) return;
+  const officeId = officeManager.currentOfficeId || 'office-0';
+  const office = officeManager.getOffice(officeId);
+  if (!office?.config.teamsListener) return;
+  const agentIds = new Set<string>([
+    ...AGENTS.map((a) => a.id),
+    ...Object.keys(office.config.teamsAgents ?? {}),
+    ...teamsOnlineAgentIds,
+    ...teamsBoundAgentIds,
+  ]);
+  const toReset = Array.from(agentIds).filter((aid) =>
+    office.agents.get(aid)?.state === 'active'
+    || teamsOnlineAgentIds.has(aid)
+    || teamsBoundAgentIds.has(aid)
+    || !!(office.config.teamsAgents && aid in office.config.teamsAgents),
+  );
+  if (toReset.length === 0) return;
+  for (const aid of toReset) {
+    await resetListenerAgentFromOverview(aid);
+  }
+}
+
 async function startSessionFromOverview(agentId: string): Promise<void> {
   if (!window.copilotBridge) return;
   const officeId = officeManager.currentOfficeId || 'office-0';
   const launchConfig = getSeriousLaunchConfig(agentId);
   if (!launchConfig) return;
+
+  await disconnectAndClearListenerIfListening(officeId, agentId);
 
   cachedSessionMeta[agentId] = { title: '' };
   setSessionMetaCacheForOffice(officeId, cachedSessionMeta);
@@ -3305,6 +3400,7 @@ async function startSessionFromOverview(agentId: string): Promise<void> {
 async function closeSessionFromOverview(agentId: string): Promise<void> {
   if (!window.copilotBridge) return;
   const officeId = officeManager.currentOfficeId || 'office-0';
+  await disconnectAndClearListenerIfListening(officeId, agentId);
   try {
     const result = await window.copilotBridge.resetSession(officeId, agentId);
     if (!result.success) throw new Error('Session close was unsuccessful');
@@ -3737,8 +3833,16 @@ if (window.copilotBridge) {
 
   // Teams Remote Agents (011): keep the dashboard tile buttons in sync with
   // the service's per-agent online state.
-  window.copilotBridge.onTeamsStatusChanged?.((status: { agentId?: string; officeId?: string }) => {
-    if (!status?.agentId || status.officeId !== officeManager.currentOfficeId) return;
+  window.copilotBridge.onTeamsStatusChanged?.(async (status) => {
+    if (!status?.agentId) return;
+    await officeManager.whenLoaded();
+    const office = officeManager.getOffice(status.officeId)?.config;
+    const teamsAgents = office ? syncedSpawnedListenerConfig(office, status) : null;
+    if (teamsAgents && status.listenerConfig) officeManager.updateOffice(status.officeId, {
+      teamsAgents,
+      teamsListenerAssignments: { ...office?.teamsListenerAssignments, [status.agentId]: status.listenerConfig.threadUrl },
+    });
+    if (status.officeId !== officeManager.currentOfficeId) return;
     void refreshTeamsDashboardState();
   });
 
