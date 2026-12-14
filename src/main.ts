@@ -21,7 +21,6 @@ import { showClipboardToast } from './ui/clipboardToast';
 import { beginOtherTitleEditOnPointerDown, replaceWithSessionTitleInput } from './ui/sessionTitleEditor';
 import { NotificationService } from './ui/NotificationService';
 import { NotificationNavigator } from './ui/NotificationNavigator';
-import { buildAgentCatalog } from './office/agentCatalog';
 import type { NotificationTarget } from './util/notificationTarget';
 import { SettingsPanel } from './ui/SettingsPanel';
 import { TeamsSettingsOverlay } from './ui/TeamsSettingsOverlay';

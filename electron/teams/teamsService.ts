@@ -1198,9 +1198,9 @@ export class TeamsService {
   /** Prepend a channel listener's configured `initialPrompt` once for a newly triggered root post. */
   private applyInitialPrompt(listener: OnlineAgentBinding, msg: InboundMessage): InboundMessage {
     const prefix = listener.initialPrompt?.trim();
-    if (!prefix) return msg;
     const body = msg.content.trim();
-    return { ...msg, content: body ? `${prefix}\n\n${msg.content}` : prefix };
+    if (!prefix || !body) return msg;
+    return { ...msg, content: `${prefix}\n\n${msg.content}` };
   }
 
   /**
@@ -1308,7 +1308,20 @@ export class TeamsService {
           continue;
         }
         tlog(`Channel listener @${listener.handle} spawned @${spawnedBinding.handle} for thread ${rootId}.`);
-        await this.dispatchPrompt(spawnedBinding, this.applyInitialPrompt(listener, msg));
+        const titleSource = msg.content.trim();
+        const sessionTitle = titleSource.length > 80 ? `${titleSource.slice(0, 77)}...` : titleSource;
+        let promptMessage = msg;
+        if (sessionTitle && this.deps.gateway.setSessionTitle) {
+          try {
+            await this.deps.gateway.setSessionTitle(listener.officeId, candidate.agentId, sessionTitle);
+            promptMessage = this.applyInitialPrompt(listener, msg);
+          } catch (e) {
+            twarn(`Could not title spawned Teams session ${listener.officeId}:${candidate.agentId}; dispatching without injected context to preserve the original request title: ${(e as Error).message}`);
+          }
+        } else if (sessionTitle && listener.initialPrompt?.trim()) {
+          twarn(`Session title updates are unavailable for ${listener.officeId}:${candidate.agentId}; dispatching without injected context.`);
+        }
+        await this.dispatchPrompt(spawnedBinding, promptMessage);
         return;
       } finally {
         this.pendingAssignments.delete(assignKey);

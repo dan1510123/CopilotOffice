@@ -277,6 +277,10 @@ export class TerminalRelay {
     return this.request({ type: 'get-session-meta', requestId: this.id(), officeId, agentId }) as Promise<{ title?: string } | null>;
   }
 
+  mainSetSessionMeta(officeId: string, agentId: string, meta: { title?: string }): Promise<{ success: boolean; error?: string }> {
+    return this.request({ type: 'set-session-meta', requestId: this.id(), officeId, agentId, meta }) as Promise<{ success: boolean; error?: string }>;
+  }
+
   mainWrite(officeId: string, agentId: string, data: string): Promise<{ success: boolean; error?: string }> {
     return this.request({ type: 'write', requestId: this.id(), officeId, agentId, data }) as Promise<{ success: boolean; error?: string }>;
   }

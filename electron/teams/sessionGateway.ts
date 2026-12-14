@@ -118,6 +118,7 @@ export interface AgentEvent {
 export interface TerminalRelayLike {
   mainGetSessionId(officeId: string, agentId: string): Promise<string | null>;
   mainGetSessionMeta(officeId: string, agentId: string): Promise<{ title?: string } | null>;
+  mainSetSessionMeta?(officeId: string, agentId: string, meta: { title?: string }): Promise<{ success: boolean; error?: string }>;
   mainWrite(officeId: string, agentId: string, data: string): Promise<{ success: boolean; error?: string }>;
   mainSubmitPrompt(officeId: string, agentId: string, prompt: string, label?: string): Promise<{ success: boolean; error?: string }>;
   mainResetSession(officeId: string, agentId: string): Promise<{ success: boolean; sessionId?: string }>;
@@ -145,6 +146,8 @@ export interface TerminalRelayLike {
 export interface SessionGateway {
   getSessionId(officeId: string, agentId: string): Promise<string | null>;
   getSessionMeta(officeId: string, agentId: string): Promise<{ title?: string } | null>;
+  /** Persist an explicit title; optional on gateways that do not own terminal metadata. */
+  setSessionTitle?(officeId: string, agentId: string, title: string): Promise<void>;
   /** True only when the agent's PTY is alive AND the CLI has signalled ready. */
   isAgentReady(officeId: string, agentId: string): Promise<boolean>;
   /**
@@ -225,6 +228,12 @@ export class RelaySessionGateway implements SessionGateway {
 
   getSessionMeta(officeId: string, agentId: string): Promise<{ title?: string } | null> {
     return this.relay.mainGetSessionMeta(officeId, agentId);
+  }
+
+  async setSessionTitle(officeId: string, agentId: string, title: string): Promise<void> {
+    if (!this.relay.mainSetSessionMeta) throw new Error('Session title updates are not supported by this relay.');
+    const result = await this.relay.mainSetSessionMeta(officeId, agentId, { title });
+    if (!result.success) throw new Error(result.error || `Failed to set session title for ${officeId}:${agentId}`);
   }
 
   isAgentReady(officeId: string, agentId: string): Promise<boolean> {

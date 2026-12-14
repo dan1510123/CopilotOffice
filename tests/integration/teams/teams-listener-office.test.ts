@@ -34,7 +34,7 @@ function threadUrl(root: string): string {
 
 function makeHarness(
   settingsOverride: Partial<TeamsSettings> = {},
-  extras: { channelDispatcher?: ChannelAgentDispatcher } = {},
+  extras: { channelDispatcher?: ChannelAgentDispatcher; sessionTitleError?: Error } = {},
 ) {
   const store = new InMemoryTeamsOnlineStore();
   const tokens: TokenProvider = { getToken: async () => 'fake' };
@@ -59,12 +59,17 @@ function makeHarness(
   };
 
   const submitted: Array<{ agentId: string; prompt: string }> = [];
+  const sessionTitles: Array<{ agentId: string; title: string }> = [];
   const answeredQuestions: Array<{ agentId: string; answer: string }> = [];
   const agentListeners: Array<(e: AgentEvent) => void> = [];
   const gateway: SessionGateway = {
     getSessionId: async (_o, a) => `session-${a}`,
     getSessionMeta: async () => ({ title: '' }),
     isAgentReady: async () => true,
+    setSessionTitle: async (_officeId, agentId, title) => {
+      if (extras.sessionTitleError) throw extras.sessionTitleError;
+      sessionTitles.push({ agentId, title });
+    },
     submitPrompt: async (_o, a, prompt) => { submitted.push({ agentId: a, prompt }); },
     submitAnswer: async (_o, a, payload) => { answeredQuestions.push({ agentId: a, answer: payload.answer }); },
     setForwarding: () => {},
@@ -97,6 +102,7 @@ function makeHarness(
     createThread,
     replied,
     submitted,
+    sessionTitles,
     answeredQuestions,
     inbound: () => emit,
     emitAgentEvent: (e: AgentEvent) => {
@@ -515,6 +521,7 @@ describe('Teams listener office (spec 023)', () => {
       h.inbound()(msg({ messageId: 'post-A', threadRootId: 'post-A', content: 'login bug in prod' }));
       await tick();
       expect(activated).toEqual(['debugger']);
+      expect(h.sessionTitles).toEqual([{ agentId: 'debugger', title: 'login bug in prod' }]);
       expect(h.submitted).toEqual([
         { agentId: 'debugger', prompt: 'Channel context: triage carefully.\n\nlogin bug in prod' },
       ]);
@@ -587,6 +594,48 @@ describe('Teams listener office (spec 023)', () => {
       expect(activated.sort()).toEqual(['admin', 'azure']);
       expect(h.submitted).toHaveLength(2);
       expect(new Set(h.submitted.map((s) => s.agentId))).toEqual(new Set(['admin', 'azure']));
+    });
+
+    it('does not inject channel context if the original-request session title cannot be saved', async () => {
+      const channelDispatcher: ChannelAgentDispatcher = {
+        listInactiveAgents: async () => [{ agentId: 'debugger', displayName: 'Dan', workingDir: '.' }],
+        activateInactiveAgent: async () => ({ success: true, sessionId: 'session-debugger' }),
+      };
+      const h = makeHarness({}, { channelDispatcher, sessionTitleError: new Error('metadata unavailable') });
+      await h.service.start();
+      await h.service.register({
+        officeId: 'office-L', agentId: 'generalist', displayName: 'Gene', workingDir: '.',
+        listener: true, threadUrl: channelUrl, keywordGatingEnabled: false, keywords: [],
+        initialPrompt: 'Channel context that must not become the title.',
+        initMessageDisabled: true,
+      });
+
+      h.inbound()(msg({ messageId: 'title-failure', threadRootId: 'title-failure', content: 'original request' }));
+      await tick();
+
+      expect(h.submitted).toEqual([{ agentId: 'debugger', prompt: 'original request' }]);
+      expect(h.sessionTitles).toHaveLength(0);
+    });
+
+    it('does not inject an initial prompt into an empty root post', async () => {
+      const channelDispatcher: ChannelAgentDispatcher = {
+        listInactiveAgents: async () => [{ agentId: 'debugger', displayName: 'Dan', workingDir: '.' }],
+        activateInactiveAgent: async () => ({ success: true, sessionId: 'session-debugger' }),
+      };
+      const h = makeHarness({}, { channelDispatcher });
+      await h.service.start();
+      await h.service.register({
+        officeId: 'office-L', agentId: 'generalist', displayName: 'Gene', workingDir: '.',
+        listener: true, threadUrl: channelUrl, keywordGatingEnabled: false, keywords: [],
+        initialPrompt: 'Channel context must not be sent alone.',
+        initMessageDisabled: true,
+      });
+
+      h.inbound()(msg({ messageId: 'empty-title', threadRootId: 'empty-title', content: '' }));
+      await tick();
+
+      expect(h.sessionTitles).toHaveLength(0);
+      expect(h.submitted).toEqual([{ agentId: 'debugger', prompt: '' }]);
     });
   });
 });

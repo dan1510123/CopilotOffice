@@ -30,6 +30,13 @@ export class CompositeSessionGateway implements SessionGateway {
     return this.pick(officeId, agentId).getSessionMeta(officeId, agentId);
   }
 
+  setSessionTitle(officeId: string, agentId: string, title: string): Promise<void> {
+    const g = this.pick(officeId, agentId);
+    return g.setSessionTitle
+      ? g.setSessionTitle(officeId, agentId, title)
+      : Promise.reject(new Error(`Session title updates are not supported for ${officeId}:${agentId}`));
+  }
+
   isAgentReady(officeId: string, agentId: string): Promise<boolean> {
     return this.pick(officeId, agentId).isAgentReady(officeId, agentId);
   }
