@@ -3060,6 +3060,16 @@ export class TeamsService {
       health: b.online ? this.deps.source.health : 'disconnected',
       workingDir: b.workingDir,
       ...(b.channelListener ? { channelListener: true } : {}),
+      ...(b.spawnedFromChannelListener && b.online ? {
+        listenerConfig: {
+          threadUrl: b.threadWebUrl || formatThreadLink(b),
+          keywords: [...(b.keywords ?? [])],
+          keywordGatingEnabled: b.keywordGatingEnabled === true,
+          ackDisabled: b.ackDisabled === true,
+          initMessageDisabled: b.initMessageDisabled === true,
+          spawnedFromChannelListener: true,
+        },
+      } : {}),
     };
   }
 

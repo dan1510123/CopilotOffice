@@ -176,6 +176,8 @@ export interface TeamsAgentConfig {
   initMessageDisabled?: boolean;
   /** Optional context prompt prepended to the first message of each new channel thread. */
   initialPrompt?: string;
+  /** Dedicated thread assigned by a channel listener; never receives root-post fan-out. */
+  spawnedFromChannelListener?: boolean;
 }
 
 /** A thread the app has ever created (retained beyond binding removal). */
@@ -340,6 +342,8 @@ export interface OnlineAgentStatus {
   workingDir: string;
   /** True when bound to a whole channel rather than a single thread (spec 023). */
   channelListener?: boolean;
+  /** Current settings of an automatically assigned thread, for office-config synchronization. */
+  listenerConfig?: TeamsAgentConfig;
 }
 
 /** Normalized inbound message under evaluation (not persisted). */

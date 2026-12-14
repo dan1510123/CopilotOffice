@@ -521,6 +521,18 @@ describe('Teams listener office (spec 023)', () => {
       h.inbound()(msg({ messageId: 'post-A', threadRootId: 'post-A', content: 'login bug in prod' }));
       await tick();
       expect(activated).toEqual(['debugger']);
+      expect(h.service.getStatus('office-L', 'debugger')?.listenerConfig).toEqual({
+        threadUrl: threadUrl('post-A'),
+        keywords: ['bug'],
+        keywordGatingEnabled: true,
+        ackDisabled: true,
+        initMessageDisabled: true,
+        spawnedFromChannelListener: true,
+      });
+      expect(h.emitStatus).toHaveBeenCalledWith(expect.objectContaining({
+        officeId: 'office-L', agentId: 'debugger',
+        listenerConfig: expect.objectContaining({ threadUrl: threadUrl('post-A') }),
+      }));
       expect(h.sessionTitles).toEqual([{ agentId: 'debugger', title: 'login bug in prod' }]);
       expect(h.submitted).toEqual([
         { agentId: 'debugger', prompt: 'Channel context: triage carefully.\n\nlogin bug in prod' },

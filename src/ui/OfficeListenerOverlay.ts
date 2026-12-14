@@ -13,7 +13,7 @@ import { injectUiKit, uiButtonClass } from './uiKit';
 export interface OfficeListenerOverlayCallbacks {
   onOpen?: () => void;
   onClose?: () => void;
-  onSaved?: (officeId: string, teamsAgents: Record<string, TeamsAgentConfig>) => void;
+  onSaved?: (officeId: string, teamsAgents: Record<string, TeamsAgentConfig>, editedAgentIds: ReadonlySet<string>, original: Record<string, TeamsAgentConfig>) => void;
 }
 
 function escapeHtml(s: string): string {
@@ -156,7 +156,13 @@ export class OfficeListenerOverlay {
       </div>
     `;
 
+    const editedAgentIds = new Set<string>();
+    const markEdited = (row: HTMLElement): void => {
+      const agentId = row.dataset.agent;
+      if (agentId) editedAgentIds.add(agentId);
+    };
     const clearRow = (row: HTMLElement): void => {
+      markEdited(row);
       const threadInput = row.querySelector('.osp-ta-thread') as HTMLInputElement | null;
       const kwInput = row.querySelector('.osp-ta-keywords') as HTMLInputElement | null;
       const promptInput = row.querySelector('.osp-ta-initial-prompt') as HTMLTextAreaElement | null;
@@ -177,6 +183,8 @@ export class OfficeListenerOverlay {
     };
 
     for (const row of Array.from(panel.querySelectorAll('.osp-ta-row')) as HTMLElement[]) {
+      row.addEventListener('input', () => markEdited(row));
+      row.addEventListener('change', () => markEdited(row));
       row.querySelector('.osp-ta-reset')?.addEventListener('click', () => clearRow(row));
     }
     panel.querySelector('.olo-reset-all')?.addEventListener('click', () => {
@@ -207,10 +215,12 @@ export class OfficeListenerOverlay {
             ackDisabled,
             initMessageDisabled,
             ...(initialPrompt ? { initialPrompt } : {}),
+            ...(existingTeamsAgents[aid]?.spawnedFromChannelListener && existingTeamsAgents[aid].threadUrl === threadUrl
+              ? { spawnedFromChannelListener: true } : {}),
           };
         }
       }
-      this.callbacks.onSaved?.(office.id, teamsAgents);
+      this.callbacks.onSaved?.(office.id, teamsAgents, editedAgentIds, existingTeamsAgents);
       this.close();
     });
 

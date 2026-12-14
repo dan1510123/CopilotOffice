@@ -8,7 +8,7 @@ import { MeetingScene } from './scenes/MeetingScene';
 import { OfficeShortcutListener } from './input/OfficeShortcutListener';
 import { officeManager, OfficeLayout, OfficeData, type TeamsAgentConfig } from './office/officeManager';
 import { buildAgentCatalog } from './office/agentCatalog';
-import { listenerRegistration } from './office/teamsListenerConfig';
+import { listenerRegistration, mergeListenerEdits, syncedSpawnedListenerConfig } from './office/teamsListenerConfig';
 import { resolveOfficeAgentWorkingDir } from './office/launchWorkingDir';
 import { SessionMetaRefresh } from './office/sessionMetaRefresh';
 import { AGENTS, AgentConfig, swapActiveAgents, restoreSeatedReserveAgents, ARCHITECT_AGENT_ID } from './config/agents';
@@ -2282,7 +2282,16 @@ const teamsSettingsOverlay = new TeamsSettingsOverlay({
 const officeListenerOverlay = new OfficeListenerOverlay({
   onOpen: () => { phaserGameRef?.events.emit('settings:open'); },
   onClose: () => { phaserGameRef?.events.emit('settings:close'); },
-  onSaved: (officeId, teamsAgents) => {
+  onSaved: (officeId, edited, editedAgentIds, original) => {
+    const office = officeManager.getOffice(officeId)?.config;
+    if (!office) return;
+    let teamsAgents: Record<string, TeamsAgentConfig>;
+    try {
+      teamsAgents = mergeListenerEdits(office.teamsAgents ?? {}, edited, editedAgentIds, original);
+    } catch (error) {
+      showClipboardToast((error as Error).message, 'error');
+      return;
+    }
     officeManager.updateOffice(officeId, { teamsListener: true, teamsAgents });
     renderOfficeTabs();
     updateTerminalContent();
@@ -2685,6 +2694,7 @@ const teamsBoundAgentIds = new Set<string>();
 /** Refresh the cached Teams feature flag + online set, then re-render if changed. */
 async function refreshTeamsDashboardState(): Promise<void> {
   if (!window.copilotBridge?.teamsGetSettings) return;
+  await officeManager.whenLoaded();
   try {
     const settingsRes = await window.copilotBridge.teamsGetSettings();
     const settings = settingsRes?.success ? (settingsRes.settings as { enabled?: boolean; defaultChannelUrl?: string }) : undefined;
@@ -2705,6 +2715,12 @@ async function refreshTeamsDashboardState(): Promise<void> {
     teamsHealthByAgent.clear();
     if (statusRes?.success) {
       for (const b of statusRes.bindings) {
+        const office = officeManager.getOffice(b.officeId)?.config;
+        const teamsAgents = office ? syncedSpawnedListenerConfig(office, b) : null;
+        if (teamsAgents && b.listenerConfig) officeManager.updateOffice(b.officeId, {
+          teamsAgents,
+          teamsListenerAssignments: { ...office?.teamsListenerAssignments, [b.agentId]: b.listenerConfig.threadUrl },
+        });
         if (b.officeId !== officeManager.currentOfficeId) continue;
         teamsBoundAgentIds.add(b.agentId);
         teamsHealthByAgent.set(b.agentId, b.health);
@@ -3817,8 +3833,16 @@ if (window.copilotBridge) {
 
   // Teams Remote Agents (011): keep the dashboard tile buttons in sync with
   // the service's per-agent online state.
-  window.copilotBridge.onTeamsStatusChanged?.((status: { agentId?: string; officeId?: string }) => {
-    if (!status?.agentId || status.officeId !== officeManager.currentOfficeId) return;
+  window.copilotBridge.onTeamsStatusChanged?.(async (status) => {
+    if (!status?.agentId) return;
+    await officeManager.whenLoaded();
+    const office = officeManager.getOffice(status.officeId)?.config;
+    const teamsAgents = office ? syncedSpawnedListenerConfig(office, status) : null;
+    if (teamsAgents && status.listenerConfig) officeManager.updateOffice(status.officeId, {
+      teamsAgents,
+      teamsListenerAssignments: { ...office?.teamsListenerAssignments, [status.agentId]: status.listenerConfig.threadUrl },
+    });
+    if (status.officeId !== officeManager.currentOfficeId) return;
     void refreshTeamsDashboardState();
   });
 

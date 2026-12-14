@@ -813,6 +813,7 @@ declare global {
     threadWebUrl?: string;
     health: 'connected' | 'disconnected' | 'error';
     workingDir: string;
+    listenerConfig?: import('../teams/types').TeamsAgentConfig;
   }
 
   interface TeamsSettingsShape {
