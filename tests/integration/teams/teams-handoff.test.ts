@@ -305,6 +305,23 @@ describe('Teams handoff fencing', () => {
     expect(h.order).toContain('submit:arriving after resume:destination');
   });
 
+  it('wakes a paused thread during handoff without releasing its incoming prompt before continuation', async () => {
+    const h = await online();
+    await h.service.reserveHandoff(officeId, agentId, 'op');
+    await h.service.pauseAgentConnections();
+
+    await h.inbound('wake during handoff');
+    expect(h.gateway.submitPrompt).not.toHaveBeenCalled();
+    expect(h.service.getStatus(officeId, agentId)).toMatchObject({ online: true });
+
+    h.rotate();
+    await h.service.bindHandoff(officeId, agentId, 'op', 'destination');
+    expect(h.gateway.submitPrompt).not.toHaveBeenCalled();
+    await h.service.finishHandoff(officeId, agentId, 'op');
+    expect(h.order).toContain('submit:wake during handoff:destination');
+    expect(h.graph.createThread).toHaveBeenCalledTimes(1);
+  });
+
   it('refuses another reserve/finish while the initial Graph warning is outstanding', async () => {
     const h = await online();
     const warning = deferred<{ messageId: string }>();
