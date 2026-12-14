@@ -102,6 +102,11 @@ export interface RegisterContext {
    * ack reply, regardless of the global {@link TeamsSettings.ackEnabled} setting.
    */
   ackDisabled?: boolean;
+  /**
+   * Listener office (spec 023): when true, skip posting the initial "is now online"
+   * (and reconnect) announcement message when binding an existing thread.
+   */
+  initMessageDisabled?: boolean;
 }
 
 export interface RegisterResult {
@@ -580,7 +585,7 @@ export class TeamsService {
     const signature = JSON.stringify([
       ctx.displayName, normalizeWorkingDir(ctx.workingDir || ''),
       ctx.officeChannelUrl, ctx.officeMentionType, ctx.officeMentionValue,
-      ctx.readySessionId, ctx.listener, ctx.threadUrl, ctx.keywordGatingEnabled, ctx.keywords, ctx.ackDisabled,
+      ctx.readySessionId, ctx.listener, ctx.threadUrl, ctx.keywordGatingEnabled, ctx.keywords, ctx.ackDisabled, ctx.initMessageDisabled,
     ]);
     const pending = this.registrations.get(key);
     if (pending) {
@@ -656,6 +661,7 @@ export class TeamsService {
         || existingBinding.threadRootId !== threadCoords.threadRootId
         || !!existingBinding.keywordGatingEnabled !== !!ctx.keywordGatingEnabled
         || !!existingBinding.ackDisabled !== !!ctx.ackDisabled
+        || !!existingBinding.initMessageDisabled !== !!ctx.initMessageDisabled
         || JSON.stringify(normalizeKeywords(existingBinding.keywords)) !== JSON.stringify(requestedKeywords)) {
         return { success: false, error: 'Disconnect the existing Teams connection before changing listener settings.' };
       }
@@ -731,18 +737,20 @@ export class TeamsService {
       // Spec 023: bind a PRE-EXISTING thread and guard the announcement's echo.
       threadRootId = threadCoords.threadRootId;
       threadWebUrl = (ctx.threadUrl || '').trim();
-      try {
-        const posted = await this.deps.graph.replyToThread({
-          teamId: threadCoords.teamId,
-          channelId: threadCoords.channelId,
-          threadRootId: threadCoords.threadRootId,
-          html: introHtml,
-        });
-        if (posted.messageId) this.rememberPosted(posted.messageId);
-      } catch (e) {
-        return { success: false, error: `Failed to join Teams thread: ${(e as Error).message}` };
+      if (!ctx.initMessageDisabled) {
+        try {
+          const posted = await this.deps.graph.replyToThread({
+            teamId: threadCoords.teamId,
+            channelId: threadCoords.channelId,
+            threadRootId: threadCoords.threadRootId,
+            html: introHtml,
+          });
+          if (posted.messageId) this.rememberPosted(posted.messageId);
+        } catch (e) {
+          return { success: false, error: `Failed to join Teams thread: ${(e as Error).message}` };
+        }
       }
-      tlog(`Bound existing thread (root=${threadRootId}) for @${handle}.`);
+      tlog(`Bound existing thread (root=${threadRootId}) for @${handle}${ctx.initMessageDisabled ? ' (silent)' : ''}.`);
     } else {
       let thread: { threadRootId: string; webUrl: string };
       try {
@@ -782,6 +790,7 @@ export class TeamsService {
       keywords: normalizeKeywords(ctx.keywords),
       boundExistingThread: !!threadCoords,
       ackDisabled: ctx.ackDisabled === true,
+      initMessageDisabled: ctx.initMessageDisabled === true,
       online: false,
       pausedByUser: paused,
       lastConnected: this.now(),
@@ -870,7 +879,7 @@ export class TeamsService {
     this.deps.emitStatus(this.toStatus(binding));
     tlog(`${binding.pausedByUser ? 'PAUSED' : 'ONLINE'}: @${handle} (${officeId}:${agentId}). Active channels: ${activeChannelSet(this.bindings).size}.`);
 
-    if (reconnect && !wasOnline && binding.online) {
+    if (reconnect && !wasOnline && binding.online && !binding.initMessageDisabled) {
       void this.safeReply(binding, `${this.agentLabel(binding)} 🔄 Reconnected — back online and ready. Reply here to continue.`);
     }
     return { success: true, state: binding.online ? 'online' : 'paused', handle, threadWebUrl };

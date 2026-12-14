@@ -3,7 +3,7 @@ import { teamsLabel } from '../../ui/teamsIcon';
 import type { AgentConfig } from '../../config/agents';
 import { STATUS_PRESENTATION, resolveStatusKey, describeActivity } from '../../config/agentStatusPresentation';
 import { voiceControls } from '../../ui/voiceControls';
-import { teamsThreadIndicator } from '../teamsThreadIndicator';
+import { isAgentConfiguredListener, teamsThreadIndicator } from '../teamsThreadIndicator';
 
 /**
  * Dynamic (activity-driven) fragments of a single agent card. These are the only
@@ -270,14 +270,15 @@ export const defaultDashboard: DashboardRenderer = {
       const d = buildAgentDynamics(agent, ctx, t);
       const isTeamsOnline = teamsOnline.has(agent.id);
       const pendingTeamsAction = teamsPending.get(agent.id);
+      const isConfiguredListener = isAgentConfiguredListener(office?.config, agent.id);
       const isTeamsPaused = !office?.config.teamsListener && !!ctx.teamsPaused && !pendingTeamsAction && (isTeamsOnline || !!ctx.teamsBoundAgentIds?.has(agent.id));
       const teamsBtnClass = isTeamsPaused ? 'ui-btn--teams-paused' : (isTeamsOnline ? 'ui-btn--teams-online' : 'ui-btn--teams');
       const teamsButtonLabel = pendingTeamsAction
         ? `<span class="ui-btn__spinner" aria-hidden="true"></span>${pendingTeamsAction === 'disconnecting' ? 'Disconnecting…' : 'Connecting…'}`
-        : (isTeamsPaused ? teamsLabel('Teams Paused') : teamsLabel(isTeamsOnline ? 'Teams Online' : 'Teams Remote'));
+        : (isTeamsPaused ? teamsLabel('Teams Paused') : teamsLabel(isTeamsOnline ? 'Teams Online' : (isConfiguredListener ? 'Teams Listen' : 'Teams Remote')));
       const teamsButtonTitle = pendingTeamsAction
         ? (pendingTeamsAction === 'disconnecting' ? 'Taking this agent offline in Teams' : 'Bringing this agent online in Teams')
-        : (isTeamsPaused ? 'Teams streaming is paused. Click to disconnect this agent from Teams.' : (isTeamsOnline ? 'Take this agent offline in Teams' : 'Bring this agent online in a Teams channel thread'));
+        : (isTeamsPaused ? 'Teams streaming is paused. Click to disconnect this agent from Teams.' : (isTeamsOnline ? 'Take this agent offline in Teams' : (isConfiguredListener ? 'Start listening to this agent\'s configured Teams thread' : 'Bring this agent online in a Teams channel thread')));
 
       // ── Session Metadata Panel (right side) ──
       const meta = cachedSessionMeta[agent.id];

@@ -274,6 +274,7 @@ export function deserializeOffices(stored: string | null): NormalizedOfficeState
           keywords: Array.isArray(a.keywords) ? a.keywords.filter((k): k is string => typeof k === 'string') : [],
           keywordGatingEnabled: a.keywordGatingEnabled === true,
           ackDisabled: a.ackDisabled === true,
+          initMessageDisabled: a.initMessageDisabled === true,
         };
       }
       if (Object.keys(cleanAgents).length > 0) normalized.teamsAgents = cleanAgents;

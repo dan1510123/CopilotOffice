@@ -509,4 +509,35 @@ describe('DefaultDashboard — user flag (Needs attention) marker', () => {
     expect(banner?.html).toContain('FLAGGED · NEEDS ATTENTION');
     expect(statusPanel?.html).toContain('>Flagged</span>');
   });
+
+  it('labels offline Teams button "Teams Listen" only for agents configured with a listener thread', () => {
+    const configured = flagCtx(false);
+    configured.teamsEnabled = true;
+    configured.office = {
+      ...configured.office,
+      config: {
+        ...configured.office!.config,
+        teamsListener: true,
+        teamsAgents: {
+          a1: {
+            threadUrl: 'https://teams.microsoft.com/l/message/19%3Aabc%40thread.tacv2/root?groupId=team-1',
+            keywords: [],
+            keywordGatingEnabled: false,
+            ackDisabled: false,
+          },
+        },
+      },
+    } as unknown as OfficeData;
+    expect(defaultDashboard.renderCards(configured)).toContain('Teams Listen');
+    expect(defaultDashboard.renderCards(configured)).not.toContain('Teams Remote');
+
+    const unconfigured = flagCtx(false);
+    unconfigured.teamsEnabled = true;
+    unconfigured.office = {
+      ...unconfigured.office,
+      config: { ...unconfigured.office!.config, teamsListener: true, teamsAgents: {} },
+    } as unknown as OfficeData;
+    expect(defaultDashboard.renderCards(unconfigured)).toContain('Teams Remote');
+    expect(defaultDashboard.renderCards(unconfigured)).not.toContain('Teams Listen');
+  });
 });

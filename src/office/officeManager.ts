@@ -30,6 +30,8 @@ export interface TeamsAgentConfig {
   keywordGatingEnabled: boolean;
   /** When true, this agent never posts the "message received" ack reply (spec 023). */
   ackDisabled: boolean;
+  /** When true, joining an existing thread skips the initial online/reconnect announcement (spec 023). */
+  initMessageDisabled?: boolean;
 }
 
 export interface SeatedAgent {

@@ -12,6 +12,7 @@ import { getAutoStartCoordinator } from '../agents/AutoStartCoordinator';
 import { TeamsSettingsOverlay } from './TeamsSettingsOverlay';
 import { officeManager } from '../office/officeManager';
 import { listenerRegistration } from '../office/teamsListenerConfig';
+import { isAgentConfiguredListener } from '../layouts/teamsThreadIndicator';
 import { resolveOfficeAgentWorkingDir } from '../office/launchWorkingDir';
 import { perfMark } from './terminalPerf';
 import { injectUiKit, uiButtonClass } from './uiKit';
@@ -892,10 +893,14 @@ export class SeriousTerminalController {
       this.teamsRemoteBtn.disabled = true;
       return;
     }
+    const configuredListener = isAgentConfiguredListener(
+      officeManager.getOffice(this.activeOfficeId ?? '')?.config,
+      this.activeAgentId,
+    );
     this.teamsRemoteBtn.disabled = false;
     this.teamsRemoteBtn.className = uiButtonClass(paused ? 'teams-paused' : online ? 'teams-online' : 'teams');
-    this.teamsRemoteBtn.title = paused ? 'Teams streaming is paused. Click to disconnect this agent from Teams.' : online ? 'Take this agent offline in Teams' : 'Bring this agent online in a Teams channel thread';
-    this.teamsRemoteBtn.innerHTML = teamsLabel(paused ? 'Teams Paused' : online ? 'Teams Online' : 'Teams Remote');
+    this.teamsRemoteBtn.title = paused ? 'Teams streaming is paused. Click to disconnect this agent from Teams.' : online ? 'Take this agent offline in Teams' : configuredListener ? 'Start listening to this agent\'s configured Teams thread' : 'Bring this agent online in a Teams channel thread';
+    this.teamsRemoteBtn.innerHTML = teamsLabel(paused ? 'Teams Paused' : online ? 'Teams Online' : configuredListener ? 'Teams Listen' : 'Teams Remote');
   }
 
   private async handleTeamsRemote(): Promise<void> {

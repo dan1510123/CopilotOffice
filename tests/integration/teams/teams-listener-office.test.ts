@@ -325,4 +325,20 @@ describe('Teams listener office (spec 023)', () => {
     await tick();
     expect(h.replied.some((r) => r.html === 'ack')).toBe(true);
   });
+
+  it('initMessageDisabled binds an existing thread silently without posting the online announcement', async () => {
+    const h = makeHarness();
+    await h.service.start();
+    const res = await h.service.register({
+      officeId: 'office-L', agentId: 'generalist', displayName: 'Gene', workingDir: '.',
+      listener: true, threadUrl: threadUrl('rootSilent'), keywordGatingEnabled: false, keywords: [],
+      initMessageDisabled: true,
+    });
+    expect(res.success).toBe(true);
+    expect(h.replied).toHaveLength(0);
+
+    h.inbound()(msg({ threadRootId: 'rootSilent', content: 'silent join works' }));
+    await tick();
+    expect(h.submitted).toEqual([{ agentId: 'generalist', prompt: 'silent join works' }]);
+  });
 });

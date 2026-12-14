@@ -122,6 +122,11 @@ export interface OnlineAgentBinding {
    * Absent/false ⇒ follow the global setting (unchanged default behavior).
    */
   ackDisabled?: boolean;
+  /**
+   * Listener office (spec 023): when true, do not post the initial "is now online" (or
+   * reconnect) announcement message when binding to an existing thread.
+   */
+  initMessageDisabled?: boolean;
 }
 
 /**
@@ -150,6 +155,8 @@ export interface TeamsAgentConfig {
   keywordGatingEnabled: boolean;
   /** When true, this agent never posts the "message received" ack, regardless of the global setting. */
   ackDisabled: boolean;
+  /** When true, joining an existing thread does not post the initial online/reconnect announcement. */
+  initMessageDisabled?: boolean;
 }
 
 /** A thread the app has ever created (retained beyond binding removal). */

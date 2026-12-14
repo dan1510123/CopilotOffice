@@ -9,6 +9,7 @@ export function listenerRegistration(
   keywords?: string[];
   keywordGatingEnabled?: boolean;
   ackDisabled?: boolean;
+  initMessageDisabled?: boolean;
 } {
   if (!office?.teamsListener) return {};
   const config = office.teamsAgents?.[agentId];
@@ -18,5 +19,6 @@ export function listenerRegistration(
     keywords: config?.keywords,
     keywordGatingEnabled: config?.keywordGatingEnabled,
     ackDisabled: config?.ackDisabled,
+    initMessageDisabled: config?.initMessageDisabled,
   };
 }

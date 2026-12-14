@@ -286,14 +286,17 @@ describe('integration/teams connection toggle (top bar)', () => {
     row!.querySelector<HTMLInputElement>('.osp-ta-keywords')!.value = 'bug, help';
     row!.querySelector<HTMLInputElement>('.osp-ta-gating')!.checked = true;
     row!.querySelector<HTMLInputElement>('.osp-ta-ack-disabled')!.checked = true;
+    row!.querySelector<HTMLInputElement>('.osp-ta-init-disabled')!.checked = true;
     popover!.querySelector<HTMLElement>('.osp-save')!.click();
     await flushUi();
 
-    document.querySelector<HTMLButtonElement>('.session-teams-btn[data-agent="generalist"]')?.click();
+    const teamsBtn = document.querySelector<HTMLButtonElement>('.session-teams-btn[data-agent="generalist"]');
+    expect(teamsBtn?.textContent).toContain('Teams Listen');
+    teamsBtn?.click();
     await flushUi();
     expect(bridge.teamsRegister).toHaveBeenCalledWith(expect.objectContaining({
       officeId: 'office-0', agentId: 'generalist', listener: true, threadUrl,
-      keywords: ['bug', 'help'], keywordGatingEnabled: true, ackDisabled: true,
+      keywords: ['bug', 'help'], keywordGatingEnabled: true, ackDisabled: true, initMessageDisabled: true,
     }));
   }, 15000);
 

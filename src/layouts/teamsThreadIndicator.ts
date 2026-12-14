@@ -1,5 +1,13 @@
 import type { DashboardRenderContext } from './types';
 
+export function isAgentConfiguredListener(
+  officeConfig: { teamsListener?: boolean; teamsAgents?: Record<string, { threadUrl?: string }> } | undefined,
+  agentId: string | null | undefined,
+): boolean {
+  if (!officeConfig?.teamsListener || !agentId) return false;
+  return !!officeConfig.teamsAgents?.[agentId]?.threadUrl?.trim();
+}
+
 export function teamsThreadIndicator(ctx: DashboardRenderContext, agentId: string): string {
   if (!ctx.teamsEnabled) return '';
   const online = ctx.teamsOnlineAgentIds?.has(agentId) ?? false;

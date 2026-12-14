@@ -289,13 +289,13 @@ describe('office/officePersistence — listener office (spec 023)', () => {
       ...baseOffice,
       teamsListener: true,
       teamsAgents: {
-        debugger: { threadUrl: 'https://teams/thread', keywords: ['bug', 'debug'], keywordGatingEnabled: true, ackDisabled: true },
+        debugger: { threadUrl: 'https://teams/thread', keywords: ['bug', 'debug'], keywordGatingEnabled: true, ackDisabled: true, initMessageDisabled: true },
       },
     };
     const restored = deserializeOffices(serializeOffices({ currentOfficeId: 'office-0', offices: [office] }));
     expect(restored.offices[0].teamsListener).toBe(true);
     expect(restored.offices[0].teamsAgents).toEqual({
-      debugger: { threadUrl: 'https://teams/thread', keywords: ['bug', 'debug'], keywordGatingEnabled: true, ackDisabled: true },
+      debugger: { threadUrl: 'https://teams/thread', keywords: ['bug', 'debug'], keywordGatingEnabled: true, ackDisabled: true, initMessageDisabled: true },
     });
   });
 
@@ -307,7 +307,7 @@ describe('office/officePersistence — listener office (spec 023)', () => {
           ...baseOffice,
           teamsListener: 'yes',
           teamsAgents: {
-            good: { threadUrl: 'u', keywords: ['a', 1, 'b'], keywordGatingEnabled: true, ackDisabled: 'nope' },
+            good: { threadUrl: 'u', keywords: ['a', 1, 'b'], keywordGatingEnabled: true, ackDisabled: 'nope', initMessageDisabled: 'nope' },
             bad: 42,
             partial: { keywords: null },
           },
@@ -317,9 +317,9 @@ describe('office/officePersistence — listener office (spec 023)', () => {
     const office = deserializeOffices(raw).offices[0];
     // teamsListener is true only for a strict boolean true (string 'yes' ⇒ false).
     expect(office.teamsListener).toBe(false);
-    expect(office.teamsAgents!.good).toEqual({ threadUrl: 'u', keywords: ['a', 'b'], keywordGatingEnabled: true, ackDisabled: false });
+    expect(office.teamsAgents!.good).toEqual({ threadUrl: 'u', keywords: ['a', 'b'], keywordGatingEnabled: true, ackDisabled: false, initMessageDisabled: false });
     expect(office.teamsAgents!.bad).toBeUndefined();
-    expect(office.teamsAgents!.partial).toEqual({ threadUrl: '', keywords: [], keywordGatingEnabled: false, ackDisabled: false });
+    expect(office.teamsAgents!.partial).toEqual({ threadUrl: '', keywords: [], keywordGatingEnabled: false, ackDisabled: false, initMessageDisabled: false });
   });
 
   it('omits teamsAgents entirely when there are no valid entries', () => {

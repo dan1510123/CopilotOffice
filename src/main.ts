@@ -1522,6 +1522,7 @@ function showOfficeSettingsPopover(officeId: string, anchorEl: HTMLElement) {
       const kwVal = escapeHtml((cfg?.keywords ?? []).join(', '));
       const gating = cfg?.keywordGatingEnabled ?? false;
       const ackDisabled = cfg?.ackDisabled ?? false;
+      const initMessageDisabled = cfg?.initMessageDisabled ?? false;
       const name = agentNames.get(aid);
       return `
     <div class="osp-ta-row" data-agent="${escapeHtml(aid)}" style="border:1px solid var(--co-border);border-radius:6px;padding:6px 8px;margin-bottom:6px;">
@@ -1531,6 +1532,7 @@ function showOfficeSettingsPopover(officeId: string, anchorEl: HTMLElement) {
         <input class="osp-ta-keywords" type="text" value="${kwVal}" placeholder="keywords, comma-separated" style="flex:1;padding:5px 7px;background:var(--co-bg-inset);border:1px solid var(--co-border);border-radius:5px;color:var(--co-text-secondary);font-family:inherit;font-size:10px;box-sizing:border-box;" />
         <label style="font-size:10px;color:var(--co-text-secondary);display:flex;gap:3px;align-items:center;white-space:nowrap;"><input class="osp-ta-gating" type="checkbox"${gating ? ' checked' : ''} /> gate</label>
         <label style="font-size:10px;color:var(--co-text-secondary);display:flex;gap:3px;align-items:center;white-space:nowrap;"><input class="osp-ta-ack-disabled" type="checkbox"${ackDisabled ? ' checked' : ''} /> no ack</label>
+        <label style="font-size:10px;color:var(--co-text-secondary);display:flex;gap:3px;align-items:center;white-space:nowrap;"><input class="osp-ta-init-disabled" type="checkbox"${initMessageDisabled ? ' checked' : ''} /> no init</label>
       </div>
     </div>`;
     })
@@ -1624,8 +1626,9 @@ function showOfficeSettingsPopover(officeId: string, anchorEl: HTMLElement) {
       const keywords = kwRaw.split(',').map((k) => k.trim()).filter(Boolean);
       const keywordGatingEnabled = (row.querySelector('.osp-ta-gating') as HTMLInputElement | null)?.checked ?? false;
       const ackDisabled = (row.querySelector('.osp-ta-ack-disabled') as HTMLInputElement | null)?.checked ?? false;
-      if (threadUrl || keywords.length > 0 || keywordGatingEnabled || ackDisabled) {
-        teamsAgents[aid] = { threadUrl, keywords, keywordGatingEnabled, ackDisabled };
+      const initMessageDisabled = (row.querySelector('.osp-ta-init-disabled') as HTMLInputElement | null)?.checked ?? false;
+      if (threadUrl || keywords.length > 0 || keywordGatingEnabled || ackDisabled || initMessageDisabled) {
+        teamsAgents[aid] = { threadUrl, keywords, keywordGatingEnabled, ackDisabled, initMessageDisabled };
       }
     }
     officeManager.updateOffice(officeId, { teamsListener: listenerChecked, teamsAgents });
