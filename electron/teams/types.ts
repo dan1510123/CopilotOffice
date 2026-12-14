@@ -346,7 +346,7 @@ export interface OnlineAgentStatus {
 export interface InboundMessage {
   messageId: string;
   channelId: string;
-  /** Extracted from conversationid `;messageid=` suffix; empty for root posts. */
+  /** Thread root id; root posts may omit it or report their own messageId. */
   threadRootId: string;
   senderName: string;
   /**

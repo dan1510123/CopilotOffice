@@ -106,13 +106,14 @@ export class MessageFilter {
     const active = activeChannelSet(bindings);
     if (!active.has(msg.channelId)) return { action: 'ignore', reason: 'inactive-channel' };
 
-    // A root-level message (no thread id): spec 023 listener-office routing. Fan out to:
+    // Root posts may omit the thread id or report their own message id as the root.
+    // Spec 023 listener-office routing fans these out to:
     //  1. every online channel-wide listener in this channel (all posts when gating is off,
     //     or keyword-matching posts when gating is on), and
     //  2. every online, keyword-gated thread-bound agent whose keywords token-match the text.
     // A root message can never be a reply to a pending ask_user/approval/plan, so this
     // is always a brand-new prompt. No match ⇒ ignore (silent — account-wide firehose).
-    if (!msg.threadRootId) {
+    if (!msg.threadRootId || msg.threadRootId === msg.messageId) {
       const channelMatches = matchingChannelListeners(msg.channelId, msg.content, bindings);
       const keywordMatches = matchingKeywordBindings(msg.channelId, msg.content, bindings);
       const seenKeys = new Set<string>();

@@ -512,7 +512,7 @@ describe('Teams listener office (spec 023)', () => {
       });
 
       // 1st qualifying root post → spawns debugger bound to post-A with initialPrompt prepended once.
-      h.inbound()(msg({ messageId: 'post-A', threadRootId: '', content: 'login bug in prod' }));
+      h.inbound()(msg({ messageId: 'post-A', threadRootId: 'post-A', content: 'login bug in prod' }));
       await tick();
       expect(activated).toEqual(['debugger']);
       expect(h.submitted).toEqual([

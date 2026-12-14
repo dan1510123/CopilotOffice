@@ -177,6 +177,27 @@ describe('MessageFilter — spec 023 root-message keyword fan-out', () => {
     return msg({ threadRootId: '', messageId: `r-${Math.random()}`, ...overrides });
   }
 
+  it('routes a self-rooted Trouter root post but ignores a reply with a distinct message id', () => {
+    const listener = binding({
+      channelListener: true, threadRootId: '',
+      keywordGatingEnabled: true, keywords: ['help'],
+    });
+    const f = new MessageFilter();
+    const root = f.evaluate(rootMsg({
+      messageId: 'root-post', threadRootId: 'root-post',
+      content: 'help with this issue',
+    }), [listener], known);
+    expect(root.action).toBe('dispatch');
+    expect(root.bindings).toEqual([listener]);
+
+    const reply = f.evaluate(msg({
+      messageId: 'reply-post', threadRootId: 'root-post',
+      content: 'help with this issue',
+    }), [listener], known);
+    expect(reply.action).toBe('ignore');
+    expect(reply.reason).toBe('foreign-thread');
+  });
+
   it('fans out a root message to every gated agent whose keyword matches', () => {
     const dan = binding({
       agentId: 'debugger', handle: 'dan', threadRootId: 'rootDan',
