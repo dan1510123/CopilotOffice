@@ -15,6 +15,7 @@ A 2D pixel-art RPG-style desktop game where you walk around a virtual office and
 - **6 reserve agents** — Azure (Cloud Wizard), Val (Validator), Rex (Deployer), Doc (Code Doctor), Scout (Ranger), and Penny (Accountant) have pre-generated sprites ready to seat at an empty desk
 - **Arthur (the Architect)** — hosts Meeting Mode and appears in fleet v-team offices (can be toggled into the default office in config)
 - **Teams remote agents** — bring any agent online in a Microsoft Teams channel thread; anyone can reply in-thread to drive the agent's terminal session and get answers posted back (feature-flagged)
+- **Teams listener offices** — connect agents to existing threads or whole channels, with optional keyword routing and per-agent settings. See [Teams Listener Office](docs/teams-listener-office.md) for setup, architecture, and limitations.
 - **Office Orchestrator** — a concierge agent (its own always-gated Copilot session) that you chat with in natural language ("someone to review my code") and that proposes and, on your approval, brings the right office agent online for you; it can also list and switch between offices to find the right agent
 - **Multi-office management** — switch between projects with independent agent state and working directories per office
 - **Push-to-talk voice** — hold an active agent's voice button to dictate an English prompt locally; hear its reply with an installed local system voice

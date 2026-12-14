@@ -1,5 +1,7 @@
 # Spec 023 — Teams Listener Office
 
+> Historical design: this spec predates channel-wide listening. For current behavior, architecture, setup, and limitations, see [Teams Listener Office](../../docs/teams-listener-office.md).
+
 ## Summary
 
 A **listener office** is a Teams-addressable team of persistent agents. Each active agent is
