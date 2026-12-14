@@ -13,6 +13,7 @@ const URL_B = 'https://teams.microsoft.com/l/channel/19%3Abbb%40thread.tacv2/B?g
 const CH_A = '19:aaa@thread.tacv2';
 const CH_B = '19:bbb@thread.tacv2';
 const CH_FOREIGN = '19:zzz@thread.tacv2';
+const THREAD_B = 'https://teams.microsoft.com/l/message/19%3Abbb%40thread.tacv2/root?groupId=team-b&tenantId=tn';
 
 describe('allowedChannelIdSet', () => {
   it('collects channelIds from the default + override URLs', () => {
@@ -28,6 +29,10 @@ describe('allowedChannelIdSet', () => {
   it('returns an empty set when nothing is configured', () => {
     expect(allowedChannelIdSet('', []).size).toBe(0);
     expect(allowedChannelIdSet(null, [null, undefined]).size).toBe(0);
+  });
+
+  it('accepts a configured listener-thread link as a channel source', () => {
+    expect([...allowedChannelIdSet(URL_A, [THREAD_B])].sort()).toEqual([CH_A, CH_B].sort());
   });
 });
 
@@ -48,6 +53,14 @@ describe('officeChannelOverridesFromJson', () => {
     expect(officeChannelOverridesFromJson(null)).toEqual([]);
     expect(officeChannelOverridesFromJson('{bad json')).toEqual([]);
     expect(officeChannelOverridesFromJson('{}')).toEqual([]);
+  });
+
+  it('extracts thread links only from enabled listener offices', () => {
+    const urls = officeChannelOverridesFromJson(JSON.stringify({ offices: [
+      { teamsListener: true, teamsAgents: { a: { threadUrl: THREAD_B }, b: { threadUrl: 2 } } },
+      { teamsListener: false, teamsAgents: { c: { threadUrl: URL_A } } },
+    ] }));
+    expect(urls).toEqual([THREAD_B]);
   });
 });
 
@@ -123,6 +136,16 @@ describe('createCachedAllowedChannels', () => {
     t += 1500;
     expect(get().has(CH_A)).toBe(false);
     expect(get().has(CH_B)).toBe(true);
+  });
+
+  it('refreshes immediately on a channel miss after a listener thread is configured', () => {
+    let current = new Set([CH_A]);
+    const compute = vi.fn(() => current);
+    const get = createCachedAllowedChannels(compute, 2000, () => 1);
+    expect(get(CH_A).has(CH_A)).toBe(true);
+    current = new Set([CH_A, CH_B]);
+    expect(get(CH_B).has(CH_B)).toBe(true);
+    expect(compute).toHaveBeenCalledTimes(2);
   });
 
   it('retains the last known-good set if compute throws (no false block)', () => {

@@ -7,6 +7,8 @@ import { OfficeScene } from './scenes/OfficeScene';
 import { MeetingScene } from './scenes/MeetingScene';
 import { OfficeShortcutListener } from './input/OfficeShortcutListener';
 import { officeManager, OfficeLayout, OfficeData, type TeamsAgentConfig } from './office/officeManager';
+import { buildAgentCatalog } from './office/agentCatalog';
+import { listenerRegistration } from './office/teamsListenerConfig';
 import { resolveOfficeAgentWorkingDir } from './office/launchWorkingDir';
 import { SessionMetaRefresh } from './office/sessionMetaRefresh';
 import { AGENTS, AgentConfig, swapActiveAgents, restoreSeatedReserveAgents, ARCHITECT_AGENT_ID } from './config/agents';
@@ -1507,7 +1509,9 @@ function showOfficeSettingsPopover(officeId: string, anchorEl: HTMLElement) {
 
   // Listener office (spec 023): one config row per agent (seated or already configured).
   const existingTeamsAgents = office.config.teamsAgents ?? {};
-  const seatedIds = (office.config.seatedAgents ?? []).map((s) => s.agentId);
+  const seatedIds = buildAgentCatalog([office.config])
+    .filter((agent) => agent.source === 'idle-seated')
+    .map((agent) => agent.agentId);
   const listenerAgentIds = Array.from(new Set([...seatedIds, ...Object.keys(existingTeamsAgents)]));
   const teamsAgentRows = listenerAgentIds
     .map((aid) => {
@@ -2516,6 +2520,7 @@ function registerOrchestratorSpec017Resolvers(): void {
         officeChannelUrl: office?.teamsChannelUrl,
         officeMentionType: office?.teamsMentionType,
         officeMentionValue: office?.teamsMentionValue,
+        ...listenerRegistration(office, agentId),
       });
       return { success: !!res?.success, threadWebUrl: res?.threadWebUrl, error: res?.error };
     },
@@ -2757,6 +2762,7 @@ async function toggleTeamsRemoteFromOverview(agentId: string): Promise<void> {
       officeChannelUrl,
       officeMentionType: office?.teamsMentionType,
       officeMentionValue: office?.teamsMentionValue,
+      ...listenerRegistration(office, agentId),
     });
     if (res?.success) {
       teamsBoundAgentIds.add(agentId);

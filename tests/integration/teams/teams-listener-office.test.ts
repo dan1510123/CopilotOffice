@@ -125,6 +125,50 @@ describe('Teams listener office (spec 023)', () => {
     expect(h.createThread).not.toHaveBeenCalled();
   });
 
+  it('does not silently reuse a different existing or paused binding', async () => {
+    const h = makeHarness();
+    await h.service.start();
+    const base = { officeId: 'office-L', agentId: 'debugger', displayName: 'Dan', workingDir: '.' };
+    const listener = { ...base, listener: true, threadUrl: threadUrl('rootDan'), keywordGatingEnabled: true, keywords: ['bug'] };
+    await h.service.register(base);
+    expect(await h.service.register(listener)).toMatchObject({ success: false, error: expect.stringContaining('Disconnect') });
+    expect(h.service.getStatus(base.officeId, base.agentId)?.online).toBe(true);
+    await h.service.goOffline(base.officeId, base.agentId, false);
+    expect(await h.service.register(listener)).toMatchObject({ success: true });
+    await h.service.pauseAgentConnections();
+    expect(await h.service.register({ ...listener, threadUrl: '' })).toMatchObject({ success: false, error: 'no-thread' });
+    expect(await h.service.register({ ...listener, keywords: ['different'] }))
+      .toMatchObject({ success: false, error: expect.stringContaining('Disconnect') });
+    expect(await h.service.register(listener)).toMatchObject({ success: true, state: 'paused' });
+    await h.service.stop();
+  });
+
+  it('does not mistake an existing human-authored root post for an app echo', async () => {
+    const h = makeHarness();
+    await h.service.start();
+    await h.service.register({
+      officeId: 'office-L', agentId: 'debugger', displayName: 'Dan', workingDir: '.',
+      listener: true, threadUrl: threadUrl('rootDan'), keywordGatingEnabled: true, keywords: ['bug'],
+    });
+    h.inbound()(msg({ messageId: 'rootDan', content: 'a bug was reported' }));
+    await vi.waitFor(() => expect(h.submitted).toContainEqual({ agentId: 'debugger', prompt: 'a bug was reported' }));
+    await h.service.stop();
+  });
+
+  it('does not fan out root posts to paused listener agents', async () => {
+    const h = makeHarness();
+    await h.service.start();
+    await h.service.register({
+      officeId: 'office-L', agentId: 'debugger', displayName: 'Dan', workingDir: '.',
+      listener: true, threadUrl: threadUrl('rootDan'), keywordGatingEnabled: true, keywords: ['bug'],
+    });
+    await h.service.pauseAgentConnections();
+    await h.service.handleInbound(msg({ content: 'a bug was reported' }));
+    expect(h.submitted).toHaveLength(0);
+    expect(h.service.isAgentsPaused()).toBe(true);
+    await h.service.stop();
+  });
+
   it('fans a root message out to every keyword-matching agent, each in its own thread', async () => {
     const h = makeHarness();
     await h.service.start();

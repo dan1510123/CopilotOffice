@@ -11,6 +11,7 @@ import { sanitizeTerminalSelection } from './terminalSelection';
 import { getAutoStartCoordinator } from '../agents/AutoStartCoordinator';
 import { TeamsSettingsOverlay } from './TeamsSettingsOverlay';
 import { officeManager } from '../office/officeManager';
+import { listenerRegistration } from '../office/teamsListenerConfig';
 import { resolveOfficeAgentWorkingDir } from '../office/launchWorkingDir';
 import { perfMark } from './terminalPerf';
 import { injectUiKit, uiButtonClass } from './uiKit';
@@ -933,9 +934,6 @@ export class SeriousTerminalController {
       showClipboardToast(`No working directory configured for ${officeId}/${agentId}`, 'error');
       return;
     }
-    // Listener office (spec 023): bind the agent's pre-defined thread + keyword config.
-    const listener = office?.teamsListener === true;
-    const agentCfg = office?.teamsAgents?.[agentId];
     const res = await window.copilotBridge.teamsRegister({
       officeId,
       agentId,
@@ -944,11 +942,7 @@ export class SeriousTerminalController {
       officeChannelUrl,
       officeMentionType: office?.teamsMentionType,
       officeMentionValue: office?.teamsMentionValue,
-      listener,
-      threadUrl: agentCfg?.threadUrl,
-      keywords: agentCfg?.keywords,
-      keywordGatingEnabled: agentCfg?.keywordGatingEnabled,
-      ackDisabled: agentCfg?.ackDisabled,
+      ...listenerRegistration(office, agentId),
     });
     if (res?.success) {
       await this.refreshTeamsButton();

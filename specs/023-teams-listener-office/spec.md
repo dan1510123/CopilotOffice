@@ -21,6 +21,8 @@ and there is no keyword concept.
 - **Root/channel messages**: routed by keyword. Fan out to **every** keyword-matching gated agent;
   each replies in its own thread. Non-gated agents never receive channel-level posts.
 - **Enablement**: a listener agent with no defined thread cannot be enabled (`no-thread`).
+- **Existing connections**: disconnect an agent before changing its listener thread, keywords, or acknowledgment setting. A retry never silently replaces an online or paused thread.
+- **Outbound channels**: configured listener-thread links authorize replies to their channels through the existing outbound allowlist, including channels different from the office default.
 - **MVP scope**: **channels only**. Group chats are deferred (they are flat/threadless and would
   break the per-agent-thread invariant; they also need a different Graph send endpoint and link
   parser). See the session plan for the feasibility analysis.

@@ -265,4 +265,31 @@ describe('integration/teams connection toggle (top bar)', () => {
     expect(bridge.teamsRegister).not.toHaveBeenCalled();
     expect(document.querySelector('.session-teams-btn[data-agent="generalist"]')?.textContent).toContain('Teams Remote');
   }, 15000);
+
+  it('configures a default agent and passes its listener settings from the dashboard', async () => {
+    const { bridge } = await bootstrapMain({
+      enabled: true,
+      defaultChannelUrl: 'https://teams.microsoft.com/l/channel/x',
+    });
+    document.querySelector<HTMLElement>('.edit-office-btn[data-office-id="office-0"]')?.click();
+    const popover = document.querySelector<HTMLElement>('.office-settings-popover');
+    expect(popover).not.toBeNull();
+    const row = popover?.querySelector<HTMLElement>('.osp-ta-row[data-agent="generalist"]');
+    expect(row).not.toBeNull();
+    const threadUrl = 'https://teams.microsoft.com/l/message/19%3Aabc%40thread.tacv2/root?groupId=team-1';
+    popover!.querySelector<HTMLInputElement>('.osp-teams-listener')!.checked = true;
+    row!.querySelector<HTMLInputElement>('.osp-ta-thread')!.value = threadUrl;
+    row!.querySelector<HTMLInputElement>('.osp-ta-keywords')!.value = 'bug, help';
+    row!.querySelector<HTMLInputElement>('.osp-ta-gating')!.checked = true;
+    row!.querySelector<HTMLInputElement>('.osp-ta-ack-disabled')!.checked = true;
+    popover!.querySelector<HTMLElement>('.osp-save')!.click();
+    await flushUi();
+
+    document.querySelector<HTMLButtonElement>('.session-teams-btn[data-agent="generalist"]')?.click();
+    await flushUi();
+    expect(bridge.teamsRegister).toHaveBeenCalledWith(expect.objectContaining({
+      officeId: 'office-0', agentId: 'generalist', listener: true, threadUrl,
+      keywords: ['bug', 'help'], keywordGatingEnabled: true, ackDisabled: true,
+    }));
+  }, 15000);
 });

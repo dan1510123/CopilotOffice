@@ -630,13 +630,6 @@ export class TeamsService {
       if (cancelled()) return cancellationResult();
       if (!ready) return { success: false, error: 'Verified ready session is stale: agent is no longer ready.' };
     }
-    // A paused binding still owns its thread. Retrying registration must not
-    // replace it; disconnect explicitly before creating another thread.
-    const pausedBinding = this.findBinding(officeId, agentId);
-    if (pausedBinding?.pausedByUser && !this.registrationThreads.has(key)) {
-      return { success: true, state: 'paused', handle: pausedBinding.handle, threadWebUrl: pausedBinding.threadWebUrl };
-    }
-
     // Spec 023 listener office: an explicit existing-thread link binds that thread and
     // defines the channel. Otherwise fall back to the office/default channel + an
     // auto-created thread (spec-011 behavior).
@@ -648,6 +641,23 @@ export class TeamsService {
     if (ctx.listener && !threadCoords) {
       // Listener offices never auto-create: a thread must be defined before enabling.
       return { success: false, error: 'no-thread' };
+    }
+    const existingBinding = this.findBinding(officeId, agentId) ?? this.registrationThreads.get(key);
+    if (ctx.listener && threadCoords && existingBinding) {
+      const requestedKeywords = normalizeKeywords(ctx.keywords);
+      if (!existingBinding.boundExistingThread
+        || existingBinding.channelId !== threadCoords.channelId
+        || existingBinding.teamId !== threadCoords.teamId
+        || existingBinding.threadRootId !== threadCoords.threadRootId
+        || !!existingBinding.keywordGatingEnabled !== !!ctx.keywordGatingEnabled
+        || !!existingBinding.ackDisabled !== !!ctx.ackDisabled
+        || JSON.stringify(normalizeKeywords(existingBinding.keywords)) !== JSON.stringify(requestedKeywords)) {
+        return { success: false, error: 'Disconnect the existing Teams connection before changing listener settings.' };
+      }
+    }
+    // A paused binding still owns its thread and must not be silently replaced.
+    if (existingBinding?.pausedByUser && !this.registrationThreads.has(key)) {
+      return { success: true, state: 'paused', handle: existingBinding.handle, threadWebUrl: existingBinding.threadWebUrl };
     }
 
     const coords: ChannelCoords | null = threadCoords
@@ -713,8 +723,7 @@ export class TeamsService {
     let threadRootId: string;
     let threadWebUrl: string;
     if (threadCoords) {
-      // Spec 023: bind a PRE-EXISTING thread. Announce presence with a reply (never a new
-      // thread) and guard both the reply's and the root's echoes (self-loop guard, D9).
+      // Spec 023: bind a PRE-EXISTING thread and guard the announcement's echo.
       threadRootId = threadCoords.threadRootId;
       threadWebUrl = (ctx.threadUrl || '').trim();
       try {
@@ -728,7 +737,6 @@ export class TeamsService {
       } catch (e) {
         return { success: false, error: `Failed to join Teams thread: ${(e as Error).message}` };
       }
-      this.rememberPosted(threadRootId);
       tlog(`Bound existing thread (root=${threadRootId}) for @${handle}.`);
     } else {
       let thread: { threadRootId: string; webUrl: string };

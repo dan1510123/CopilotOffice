@@ -7,6 +7,7 @@ import { AgentConfig, ADMIN_AGENT_ID } from '../config/agents';
 import { ZIndex } from '../config/zIndex';
 import { InputManager } from '../input/InputManager';
 import { officeManager } from '../office/officeManager';
+import { listenerRegistration } from '../office/teamsListenerConfig';
 import { resolveOfficeAgentWorkingDir } from '../office/launchWorkingDir';
 import { showClipboardToast } from './clipboardToast';
 import { ensureXtermStyles } from './xtermStyles';
@@ -1248,8 +1249,6 @@ export class TerminalOverlay {
       showClipboardToast(`No working directory configured for ${officeId}/${agentId}`, 'error');
       return;
     }
-    const listener = office?.teamsListener === true;
-    const agentCfg = office?.teamsAgents?.[agentId];
     const res = await window.copilotBridge.teamsRegister({
       officeId,
       agentId,
@@ -1258,11 +1257,7 @@ export class TerminalOverlay {
       officeChannelUrl,
       officeMentionType: office?.teamsMentionType,
       officeMentionValue: office?.teamsMentionValue,
-      listener,
-      threadUrl: agentCfg?.threadUrl,
-      keywords: agentCfg?.keywords,
-      keywordGatingEnabled: agentCfg?.keywordGatingEnabled,
-      ackDisabled: agentCfg?.ackDisabled,
+      ...listenerRegistration(office, agentId),
     });
     if (res?.success) {
       await this.refreshTeamsButton();
