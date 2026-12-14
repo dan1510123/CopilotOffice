@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { defaultDashboard } from '../../../src/layouts/default/DefaultDashboard';
+import { drawPixelHeadsetOverlay } from '../../../src/layouts/teamsThreadIndicator';
 import { fleetDashboard } from '../../../src/layouts/fleet/FleetDashboard';
 import { defaultClickHandler } from '../../../src/layouts/default/DefaultClickHandler';
 import { AgentConfig } from '../../../src/config/agents';
@@ -543,5 +544,52 @@ describe('DefaultDashboard — user flag (Needs attention) marker', () => {
     } as unknown as OfficeData;
     expect(defaultDashboard.renderCards(unconfigured)).toContain('Teams Remote');
     expect(defaultDashboard.renderCards(unconfigured)).not.toContain('Teams Listen');
+  });
+
+  it('renders the listening avatar pip + dynamic region only for online listener-office agents and draws the pixel headset overlay', () => {
+    const ctx = flagCtx(false);
+    ctx.teamsEnabled = true;
+    ctx.office = {
+      ...ctx.office,
+      config: { ...ctx.office!.config, teamsListener: true },
+    } as unknown as OfficeData;
+
+    // Offline listener agent -> no pip
+    expect(defaultDashboard.renderCards(ctx)).not.toContain('class="teams-listener-pip"');
+
+    // Online connected listener agent -> connected pip
+    ctx.teamsOnlineAgentIds = new Set(['a1']);
+    ctx.teamsHealthByAgent = new Map([['a1', 'connected']]);
+    const connectedHtml = defaultDashboard.renderCards(ctx);
+    expect(connectedHtml).toContain('class="teams-listener-pip"');
+    expect(connectedHtml).toContain('data-listener-state="connected"');
+
+    // Reconnecting -> dynamic region updates pip to reconnecting
+    ctx.teamsHealthByAgent = new Map([['a1', 'error']]);
+    const regions = defaultDashboard.renderDynamicRegions!(ctx)!;
+    const pipRegion = regions.find((r) => r.selector === '[data-teams-listener-pip-agent="a1"]');
+    expect(pipRegion?.html).toContain('data-listener-state="reconnecting"');
+
+    // Non-listener office -> no pip even when online
+    ctx.office = {
+      ...ctx.office,
+      config: { ...ctx.office!.config, teamsListener: false },
+    } as unknown as OfficeData;
+    expect(defaultDashboard.renderCards(ctx)).not.toContain('class="teams-listener-pip"');
+
+    // Pixel headset overlay draws headband/cups + state LED color
+    const fills: string[] = [];
+    const fakeCtx = {
+      set fillStyle(v: string) { fills.push(v); },
+      fillRect: vi.fn(),
+    } as unknown as CanvasRenderingContext2D;
+    drawPixelHeadsetOverlay(fakeCtx, null);
+    expect(fakeCtx.fillRect).not.toHaveBeenCalled();
+    drawPixelHeadsetOverlay(fakeCtx, 'connected');
+    expect(fills).toContain('#2dd4bf');
+    expect(fakeCtx.fillRect).toHaveBeenCalled();
+    fills.length = 0;
+    drawPixelHeadsetOverlay(fakeCtx, 'reconnecting');
+    expect(fills).toContain('#f59e0b');
   });
 });

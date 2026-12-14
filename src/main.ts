@@ -23,6 +23,7 @@ import { NotificationService } from './ui/NotificationService';
 import { SettingsPanel } from './ui/SettingsPanel';
 import { TeamsSettingsOverlay } from './ui/TeamsSettingsOverlay';
 import { OfficeListenerOverlay } from './ui/OfficeListenerOverlay';
+import { drawPixelHeadsetOverlay, resolveTeamsListenerVisualState } from './layouts/teamsThreadIndicator';
 import { SpriteCustomizerPanel } from './ui/SpriteCustomizerPanel';
 import { OrchestratorPanel } from './ui/OrchestratorPanel';
 import { computeOfficeSummaries, resolveSwitchOffice } from './office/orchestratorOffices';
@@ -2950,7 +2951,11 @@ function clearOverviewSpriteRetry(): void {
   }
 }
 
-function drawCachedOverviewSprite(canvas: HTMLCanvasElement, textureKey: string): boolean {
+function drawCachedOverviewSprite(
+  canvas: HTMLCanvasElement,
+  textureKey: string,
+  afterDraw?: (ctx: CanvasRenderingContext2D) => void,
+): boolean {
   const dataUrl = overviewSpriteCache[textureKey];
   if (!dataUrl) return false;
 
@@ -2969,10 +2974,11 @@ function drawCachedOverviewSprite(canvas: HTMLCanvasElement, textureKey: string)
     ctx.imageSmoothingEnabled = false;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    afterDraw?.(ctx);
   };
 
   if (!img.complete || img.naturalWidth === 0) {
-    img.onload = () => drawNow();
+    img.addEventListener('load', () => drawNow(), { once: true });
     return true;
   }
 
@@ -2995,17 +3001,21 @@ function updateOverviewSpriteCacheFromCanvas(canvas: HTMLCanvasElement, textureK
   }
 }
 
-function drawTextureToOverviewCanvas(canvas: HTMLCanvasElement, textureKey: string): boolean {
+function drawTextureToOverviewCanvas(
+  canvas: HTMLCanvasElement,
+  textureKey: string,
+  afterDraw?: (ctx: CanvasRenderingContext2D) => void,
+): boolean {
   if (!phaserGameRef) {
-    return drawCachedOverviewSprite(canvas, textureKey);
+    return drawCachedOverviewSprite(canvas, textureKey, afterDraw);
   }
   const texture = phaserGameRef.textures.get(textureKey);
   if (!texture || texture.key === '__MISSING') {
-    return drawCachedOverviewSprite(canvas, textureKey);
+    return drawCachedOverviewSprite(canvas, textureKey, afterDraw);
   }
   const source = texture.getSourceImage() as HTMLImageElement | HTMLCanvasElement | undefined;
   if (!source) {
-    return drawCachedOverviewSprite(canvas, textureKey);
+    return drawCachedOverviewSprite(canvas, textureKey, afterDraw);
   }
 
   const ctx = canvas.getContext('2d');
@@ -3027,6 +3037,7 @@ function drawTextureToOverviewCanvas(canvas: HTMLCanvasElement, textureKey: stri
     ctx.drawImage(source, 0, 0);
   }
   updateOverviewSpriteCacheFromCanvas(canvas, textureKey);
+  afterDraw?.(ctx);
   return true;
 }
 
@@ -3071,11 +3082,30 @@ function drawOverviewSprites(attempt = 0): void {
 
   requestAnimationFrame(() => {
     let missingTexture = false;
+    const currentOffice = officeManager.currentOffice;
 
     for (const agent of getCurrentAgents()) {
       const canvas = document.getElementById(`overview-sprite-${agent.id}`) as HTMLCanvasElement | null;
       if (!canvas) continue;
-      const drawn = drawTextureToOverviewCanvas(canvas, agent.sprite);
+      const listenerState = resolveTeamsListenerVisualState(
+        {
+          teamsEnabled: teamsFeatureEnabled,
+          officeConfig: currentOffice?.config,
+          teamsOnlineAgentIds,
+          teamsHealthByAgent,
+        },
+        agent.id,
+      );
+      const drawn = drawTextureToOverviewCanvas(
+        canvas,
+        agent.sprite,
+        listenerState ? (ctx) => drawPixelHeadsetOverlay(ctx, listenerState) : undefined,
+      );
+      if (listenerState) {
+        canvas.dataset.teamsListenerHeadset = listenerState;
+      } else {
+        delete canvas.dataset.teamsListenerHeadset;
+      }
       if (!drawn) missingTexture = true;
     }
 

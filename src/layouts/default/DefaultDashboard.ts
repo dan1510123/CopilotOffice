@@ -3,7 +3,7 @@ import { teamsLabel } from '../../ui/teamsIcon';
 import type { AgentConfig } from '../../config/agents';
 import { STATUS_PRESENTATION, resolveStatusKey, describeActivity } from '../../config/agentStatusPresentation';
 import { voiceControls } from '../../ui/voiceControls';
-import { isAgentConfiguredListener, teamsThreadIndicator } from '../teamsThreadIndicator';
+import { isAgentConfiguredListener, teamsListenerAvatarPip, teamsThreadIndicator } from '../teamsThreadIndicator';
 
 /**
  * Dynamic (activity-driven) fragments of a single agent card. These are the only
@@ -408,6 +408,7 @@ export const defaultDashboard: DashboardRenderer = {
                     style="image-rendering: pixelated; width: 40px; height: 42px; display: block;"
                   ></canvas>
                 </div>
+                <div data-teams-listener-pip-agent="${agent.id}">${teamsListenerAvatarPip(ctx, agent.id)}</div>
               </div>
               <span style="
                 font-weight: 800; color: var(--co-text-strong); font-size: ${t.cardTitle};
@@ -471,6 +472,10 @@ export const defaultDashboard: DashboardRenderer = {
       regions.push({
         selector: `[data-teams-thread-agent="${agent.id}"]`,
         html: teamsThreadIndicator(ctx, agent.id),
+      });
+      regions.push({
+        selector: `[data-teams-listener-pip-agent="${agent.id}"]`,
+        html: teamsListenerAvatarPip(ctx, agent.id),
       });
       regions.push({
         selector: `[data-status-panel-agent="${agent.id}"]`,
