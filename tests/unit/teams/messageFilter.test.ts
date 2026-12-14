@@ -133,6 +133,22 @@ describe('MessageFilter pipeline', () => {
     expect(r.classification).toBe('foreign');
   });
 
+  it('ignores foreign thread replies even for a channel-wide listener', () => {
+    const f = new MessageFilter();
+    const channelListener = binding({
+      channelListener: true,
+      threadRootId: '',
+      keywordGatingEnabled: false,
+    });
+    const r = f.evaluate(
+      msg({ messageId: 'reply-x', threadRootId: 'foreign-thread' }),
+      [channelListener],
+      [],
+    );
+    expect(r.action).toBe('ignore');
+    expect(r.reason).toBe('foreign-thread');
+  });
+
   it('blocks prompt-injection content on a bound thread', () => {
     const f = new MessageFilter();
     const r = f.evaluate(

@@ -17,10 +17,10 @@ The global acknowledgment setting must also be enabled for an agent to post `ack
 | --- | --- | --- | --- |
 | Existing thread | Off | Messages in the bound thread. | The bound thread. |
 | Existing thread | On | Matching messages in the bound thread and matching channel root posts. | The bound thread, including for a matching root post. |
-| Whole channel | Off | Channel root posts and replies in foreign threads. | The incoming post's thread. |
-| Whole channel | On | Matching channel root posts and matching replies in foreign threads. | The incoming post's thread. |
+| Whole channel | Off | Channel root posts only. Replies in existing threads are ignored. | The incoming root post's thread. |
+| Whole channel | On | Matching channel root posts only. Replies in existing threads are ignored. | The incoming root post's thread. |
 
-For a channel-wide listener, a root post becomes the root of the reply thread; a reply to an existing post keeps that post's thread. A thread already bound to an online agent is routed to its owner instead of also fanning out to channel-wide listeners. Previously known but inactive threads use the existing orphaned-thread behavior rather than foreign-thread fan-out.
+For a channel-wide listener, a root post becomes the root of the reply thread. Replies in foreign or existing channel threads do not create new channel-listener prompts. An existing thread already bound to an online agent is routed to its owner instead of a channel-wide listener. Previously known but inactive threads use the existing orphaned-thread behavior rather than foreign-thread fan-out.
 
 Matching is case-insensitive and uses Unicode-aware whole-word boundaries: `deploy` matches `Deploy!` but not `redeployment`. Multi-word phrases match contiguous words separated by whitespace. Any configured keyword can match; a gated agent with no keywords matches no ordinary prompts. Multiple matching agents can receive the same message, and each has a separate per-agent FIFO queue and Copilot session. An allow-listed slash command is intercepted by the Teams control plane rather than submitted as a model prompt; unknown slash commands pass through as prompts.
 

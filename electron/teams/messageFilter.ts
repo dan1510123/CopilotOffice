@@ -2,7 +2,9 @@
 //
 // Order: dedup(messageId) → marker-drop(app self-post) → stale(compose-time skew)
 //   → channel-in-active-set → classifyThread(bound|orphaned|foreign) → injection-scan
-//   → decision. Orphaned known-thread → one-time inactive notice. Foreign/root → ignore.
+//   → decision. Orphaned known-thread → one-time inactive notice. Foreign thread replies
+//   are ignored, including channel-wide listeners (root posts only). Bound thread replies
+//   remain available to existing-thread listeners and pending-interaction resolvers.
 
 import type {
   InboundMessage,
@@ -135,20 +137,7 @@ export class MessageFilter {
     // 5. classify
     const classification = classifyThread(msg.channelId, msg.threadRootId, bindings, knownThreads);
     if (classification === 'foreign') {
-      const channelMatches = matchingChannelListeners(msg.channelId, msg.content, bindings);
-      if (channelMatches.length === 0) {
-        return { action: 'ignore', classification, reason: 'foreign-thread' };
-      }
-      if (scanInjection(msg.content)) {
-        return { action: 'ignore', classification, reason: 'injection-blocked' };
-      }
-      const allKeywords = channelMatches.flatMap((b) => b.keywords ?? []);
-      return {
-        action: 'dispatch',
-        classification: 'bound',
-        bindings: channelMatches,
-        matchedKeywords: matchedKeywords(msg.content, allKeywords),
-      };
+      return { action: 'ignore', classification, reason: 'foreign-thread' };
     }
     if (classification === 'orphaned') {
       return { action: 'orphaned-notice', classification, reason: 'orphaned-thread' };

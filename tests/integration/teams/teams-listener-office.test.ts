@@ -400,7 +400,7 @@ describe('Teams listener office (spec 023)', () => {
       expect(saved.knownThreads).toHaveLength(0);
     });
 
-    it('replies in each originating post or thread when gating is OFF', async () => {
+    it('only dispatches new channel posts, not replies in foreign threads, when gating is OFF', async () => {
       const h = makeHarness({ ackEnabled: true });
       await h.service.start();
       await h.service.register({
@@ -419,17 +419,13 @@ describe('Teams listener office (spec 023)', () => {
       await tick();
       expect(h.replied.some((r) => r.threadRootId === 'post-1' && r.html.includes('reply to post 1'))).toBe(true);
 
-      // 2. Reply inside an existing (foreign) channel thread → reply lands in thread-2.
+      // 2. Reply inside an existing (foreign) channel thread is ignored.
       h.inbound()(msg({ messageId: 'reply-2a', threadRootId: 'thread-2', content: 'follow up in thread 2' }));
       await tick();
-      expect(h.submitted).toHaveLength(2);
-      h.emitAgentEvent({ officeId: 'office-L', agentId: 'generalist', kind: 'message', content: 'reply to thread 2' });
-      h.emitAgentEvent({ officeId: 'office-L', agentId: 'generalist', kind: 'turn-end' });
-      await tick();
-      expect(h.replied.some((r) => r.threadRootId === 'thread-2' && r.html.includes('reply to thread 2'))).toBe(true);
+      expect(h.submitted).toHaveLength(1);
     });
 
-    it('enforces keyword gating on both root posts and thread replies, while allowing pending ask_user answers without keywords', async () => {
+    it('enforces keyword gating on root posts and ignores ordinary thread replies, while allowing pending ask_user answers', async () => {
       const h = makeHarness();
       await h.service.start();
       await h.service.register({
