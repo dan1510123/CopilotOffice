@@ -269,12 +269,14 @@ export function deserializeOffices(stored: string | null): NormalizedOfficeState
         const entry = rawAgents[key];
         if (!entry || typeof entry !== 'object') continue;
         const a = entry as Record<string, unknown>;
+        const trimmedPrompt = typeof a.initialPrompt === 'string' ? a.initialPrompt.trim() : '';
         cleanAgents[key] = {
           threadUrl: typeof a.threadUrl === 'string' ? a.threadUrl : '',
           keywords: Array.isArray(a.keywords) ? a.keywords.filter((k): k is string => typeof k === 'string') : [],
           keywordGatingEnabled: a.keywordGatingEnabled === true,
           ackDisabled: a.ackDisabled === true,
           initMessageDisabled: a.initMessageDisabled === true,
+          ...(trimmedPrompt ? { initialPrompt: trimmedPrompt } : {}),
         };
       }
       if (Object.keys(cleanAgents).length > 0) normalized.teamsAgents = cleanAgents;

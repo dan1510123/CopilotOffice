@@ -32,6 +32,8 @@ export interface TeamsAgentConfig {
   ackDisabled: boolean;
   /** When true, joining an existing thread skips the initial online/reconnect announcement (spec 023). */
   initMessageDisabled?: boolean;
+  /** Optional context prompt prepended once to the first message of each new channel thread (spec 023). */
+  initialPrompt?: string;
 }
 
 export interface SeatedAgent {

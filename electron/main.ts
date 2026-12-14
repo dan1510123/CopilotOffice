@@ -424,6 +424,33 @@ app.whenReady().then(async () => {
       getSettings: () => settingsStore.load(),
       emitStatus,
       emitToast,
+      channelDispatcher: {
+        listInactiveAgents: async (officeId) => {
+          const candidates = await agentLifecycle.candidates(officeId);
+          const loaded = officeStore.load();
+          const office = loaded.success && loaded.data
+            ? deserializeOffices(loaded.data).offices.find((o) => o.id === officeId)
+            : undefined;
+          return candidates.map((c) => {
+            const launch = office ? resolveOfficeAgentWorkingDir(office, c.agentId) : null;
+            return {
+              agentId: c.agentId,
+              displayName: c.name,
+              workingDir: launch?.workingDir || office?.workingDirectory || process.cwd(),
+            };
+          });
+        },
+        activateInactiveAgent: async (officeId, agentId) => {
+          const res = await agentLifecycle.bringOnline(agentId, officeId);
+          if (res.outcome === 'started' && res.sessionId) {
+            return { success: true, sessionId: res.sessionId };
+          }
+          if (res.outcome === 'already-active' || res.outcome === 'target-became-active') {
+            return { success: false, alreadyActive: true, error: res.message };
+          }
+          return { success: false, error: res.message };
+        },
+      },
     });
 
     registerTeamsIpc({

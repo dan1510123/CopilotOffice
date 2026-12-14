@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { TeamsService } from '../../../electron/teams/teamsService';
+import { TeamsService, type ChannelAgentDispatcher } from '../../../electron/teams/teamsService';
 import { InMemoryTeamsOnlineStore } from '../../../electron/teams/onlineAgentsStore';
 import type { GraphSender } from '../../../electron/teams/graphClient';
 import type { MessageSource } from '../../../electron/teams/chatsvcClient';
@@ -32,7 +32,10 @@ function threadUrl(root: string): string {
   return `https://teams.microsoft.com/l/message/${CHANNEL_ENC}/${root}?tenantId=tenant-1&groupId=team-1&parentMessageId=${root}`;
 }
 
-function makeHarness(settingsOverride: Partial<TeamsSettings> = {}) {
+function makeHarness(
+  settingsOverride: Partial<TeamsSettings> = {},
+  extras: { channelDispatcher?: ChannelAgentDispatcher } = {},
+) {
   const store = new InMemoryTeamsOnlineStore();
   const tokens: TokenProvider = { getToken: async () => 'fake' };
   const effectiveSettings: TeamsSettings = { ...settings, ...settingsOverride };
@@ -82,6 +85,7 @@ function makeHarness(settingsOverride: Partial<TeamsSettings> = {}) {
     emitStatus,
     emitToast: () => {},
     turnSettleMs: 5,
+    ...(extras.channelDispatcher ? { channelDispatcher: extras.channelDispatcher } : {}),
   });
 
   return {
@@ -478,6 +482,111 @@ describe('Teams listener office (spec 023)', () => {
       await tick();
       expect(h.submitted).toHaveLength(0);
       expect(h.replied.some((r) => r.threadRootId === 'cmd-post' && r.html.includes('/help'))).toBe(true);
+    });
+
+    it('spawns the next inactive agent in round-robin order with inherited settings, injects initialPrompt once, and replies when none are available', async () => {
+      const inactive = new Set(['debugger', 'admin']);
+      const activated: string[] = [];
+      const channelDispatcher: ChannelAgentDispatcher = {
+        listInactiveAgents: async () => [
+          { agentId: 'generalist', displayName: 'Gene', workingDir: '.' },
+          { agentId: 'debugger', displayName: 'Dan', workingDir: '.' },
+          { agentId: 'admin', displayName: 'Alice', workingDir: '.' },
+        ].filter((a) => inactive.has(a.agentId)),
+        activateInactiveAgent: async (_officeId, agentId) => {
+          if (!inactive.has(agentId)) return { success: false, alreadyActive: true };
+          inactive.delete(agentId);
+          activated.push(agentId);
+          return { success: true, sessionId: `session-${agentId}` };
+        },
+      };
+
+      const h = makeHarness({ ackEnabled: true }, { channelDispatcher });
+      await h.service.start();
+      await h.service.register({
+        officeId: 'office-L', agentId: 'generalist', displayName: 'Gene', workingDir: '.',
+        listener: true, threadUrl: channelUrl,
+        keywordGatingEnabled: true, keywords: ['bug'],
+        ackDisabled: true, initMessageDisabled: true,
+        initialPrompt: 'Channel context: triage carefully.',
+      });
+
+      // 1st qualifying root post → spawns debugger bound to post-A with initialPrompt prepended once.
+      h.inbound()(msg({ messageId: 'post-A', threadRootId: '', content: 'login bug in prod' }));
+      await tick();
+      expect(activated).toEqual(['debugger']);
+      expect(h.submitted).toEqual([
+        { agentId: 'debugger', prompt: 'Channel context: triage carefully.\n\nlogin bug in prod' },
+      ]);
+      // Inherited ackDisabled + initMessageDisabled ⇒ no ack or intro posted.
+      expect(h.replied.filter((r) => r.threadRootId === 'post-A')).toHaveLength(0);
+
+      // Finish post-A's turn so the per-agent FIFO queue drains the next message.
+      h.emitAgentEvent({ officeId: 'office-L', agentId: 'debugger', kind: 'message', content: 'on it' });
+      h.emitAgentEvent({ officeId: 'office-L', agentId: 'debugger', kind: 'turn-end' });
+      await tick();
+
+      // Follow-up reply in post-A without keyword is ignored (inherited keyword gate).
+      h.inbound()(msg({ messageId: 'reply-A1', threadRootId: 'post-A', content: 'thanks!' }));
+      await tick();
+      expect(h.submitted).toHaveLength(1);
+
+      // Follow-up reply in post-A WITH keyword routes to debugger WITHOUT repeating initialPrompt.
+      h.inbound()(msg({ messageId: 'reply-A2', threadRootId: 'post-A', content: 'bug still reproduces' }));
+      await tick();
+      expect(h.submitted).toHaveLength(2);
+      expect(h.submitted[1]).toEqual({ agentId: 'debugger', prompt: 'bug still reproduces' });
+
+      // 2nd qualifying root post → spawns admin bound to post-B (and does NOT fan into debugger).
+      h.inbound()(msg({ messageId: 'post-B', threadRootId: '', content: 'another bug in billing' }));
+      await tick();
+      expect(activated).toEqual(['debugger', 'admin']);
+      expect(h.submitted).toHaveLength(3);
+      expect(h.submitted[2]).toEqual({
+        agentId: 'admin',
+        prompt: 'Channel context: triage carefully.\n\nanother bug in billing',
+      });
+
+      // 3rd qualifying root post → no inactive agents left ⇒ replies fallback and enqueues nothing.
+      h.inbound()(msg({ messageId: 'post-C', threadRootId: '', content: 'third bug in search' }));
+      await tick();
+      expect(h.submitted).toHaveLength(3);
+      expect(h.replied.some((r) => r.threadRootId === 'post-C' && r.html.includes('No agents available at this time.'))).toBe(true);
+    });
+
+    it('handles concurrent root posts atomically and skips candidates that race to alreadyActive', async () => {
+      const raced = new Set(['debugger']);
+      const activated: string[] = [];
+      const channelDispatcher: ChannelAgentDispatcher = {
+        listInactiveAgents: async () => [
+          { agentId: 'debugger', displayName: 'Dan', workingDir: '.' },
+          { agentId: 'admin', displayName: 'Alice', workingDir: '.' },
+          { agentId: 'azure', displayName: 'Azure', workingDir: '.' },
+        ],
+        activateInactiveAgent: async (_officeId, agentId) => {
+          await new Promise((r) => setTimeout(r, 10));
+          if (raced.has(agentId)) return { success: false, alreadyActive: true };
+          activated.push(agentId);
+          return { success: true, sessionId: `session-${agentId}` };
+        },
+      };
+
+      const h = makeHarness({}, { channelDispatcher });
+      await h.service.start();
+      await h.service.register({
+        officeId: 'office-L', agentId: 'generalist', displayName: 'Gene', workingDir: '.',
+        listener: true, threadUrl: channelUrl, keywordGatingEnabled: false, keywords: [],
+        initMessageDisabled: true,
+      });
+
+      // Two root posts arrive simultaneously: debugger races to alreadyActive, so admin and azure each take one.
+      h.inbound()(msg({ messageId: 'conc-1', threadRootId: '', content: 'first task' }));
+      h.inbound()(msg({ messageId: 'conc-2', threadRootId: '', content: 'second task' }));
+      await new Promise((r) => setTimeout(r, 80));
+
+      expect(activated.sort()).toEqual(['admin', 'azure']);
+      expect(h.submitted).toHaveLength(2);
+      expect(new Set(h.submitted.map((s) => s.agentId))).toEqual(new Set(['admin', 'azure']));
     });
   });
 });

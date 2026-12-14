@@ -14,7 +14,7 @@ import { DispatchQueue, type DispatchItem } from './dispatchQueue';
 import { MessageFilter } from './messageFilter';
 import { normalizeHandle, assignHandle } from './handleRegistry';
 import { parseChannelLink } from './channelLink';
-import { parseThreadLink } from './threadLink';
+import { formatThreadLink, parseThreadLink } from './threadLink';
 import { resolveChannel, activeChannelSet } from './channelResolver';
 import { tokenMatch, normalizeKeywords } from './keywordMatch';
 import { chunkReply } from './chunk';
@@ -107,6 +107,31 @@ export interface RegisterContext {
    * (and reconnect) announcement message when binding an existing thread.
    */
   initMessageDisabled?: boolean;
+  /**
+   * Listener office (spec 023): optional context prompt prepended once to the first
+   * message of each newly triggered channel thread.
+   */
+  initialPrompt?: string;
+  /**
+   * Listener office (spec 023): internal flag marking a dedicated-thread binding
+   * auto-spawned by a channel-wide listener (excluded from future root-post fan-out).
+   */
+  spawnedFromChannelListener?: boolean;
+}
+
+export interface InactiveOfficeAgent {
+  agentId: string;
+  displayName: string;
+  workingDir: string;
+}
+
+export interface ChannelAgentDispatcher {
+  listInactiveAgents(officeId: string): Promise<InactiveOfficeAgent[]>;
+  activateInactiveAgent(
+    officeId: string,
+    agentId: string,
+  ): Promise<{ success: boolean; sessionId?: string; alreadyActive?: boolean; error?: string }>;
+  deactivateAgent?(officeId: string, agentId: string): Promise<void>;
 }
 
 export interface RegisterResult {
@@ -157,6 +182,12 @@ export interface TeamsServiceDeps {
    * so no later turn is missed. Defaults to {@link TURN_SETTLE_MS}; tests may lower it.
    */
   turnSettleMs?: number;
+  /**
+   * Optional inactive-agent pool for channel-wide listeners: when wired, each qualifying
+   * channel root post spins up the next available inactive agent in the same office and
+   * binds it to the triggering post as its dedicated thread.
+   */
+  channelDispatcher?: ChannelAgentDispatcher;
 }
 
 interface PendingTurn {
@@ -357,6 +388,10 @@ export class TeamsService {
   private pauseEpoch = 0;
   /** Keep externally-created threads even if local persistence or the connecting intent fails. */
   private readonly registrationThreads = new Map<string, OnlineAgentBinding>();
+  /** Round-robin cursor per `${officeId}:${channelId}` for channel-listener spawning. */
+  private readonly channelRoundRobinCursor = new Map<string, string>();
+  /** In-flight channel-listener agent reservations (`${officeId}:${agentId}`) to prevent double-pick races. */
+  private readonly pendingAssignments = new Set<string>();
 
   constructor(private readonly deps: TeamsServiceDeps) {
     this.now = deps.now ?? Date.now;
@@ -586,6 +621,7 @@ export class TeamsService {
       ctx.displayName, normalizeWorkingDir(ctx.workingDir || ''),
       ctx.officeChannelUrl, ctx.officeMentionType, ctx.officeMentionValue,
       ctx.readySessionId, ctx.listener, ctx.threadUrl, ctx.keywordGatingEnabled, ctx.keywords, ctx.ackDisabled, ctx.initMessageDisabled,
+      (ctx.initialPrompt || '').trim(), !!ctx.spawnedFromChannelListener,
     ]);
     const pending = this.registrations.get(key);
     if (pending) {
@@ -672,6 +708,7 @@ export class TeamsService {
         || !!existingBinding.keywordGatingEnabled !== !!ctx.keywordGatingEnabled
         || !!existingBinding.ackDisabled !== !!ctx.ackDisabled
         || !!existingBinding.initMessageDisabled !== !!ctx.initMessageDisabled
+        || (existingBinding.initialPrompt || '').trim() !== (ctx.initialPrompt || '').trim()
         || JSON.stringify(normalizeKeywords(existingBinding.keywords)) !== JSON.stringify(requestedKeywords)) {
         return { success: false, error: 'Disconnect the existing Teams connection before changing listener settings.' };
       }
@@ -788,6 +825,7 @@ export class TeamsService {
     }
 
     const paused = this.agentsPaused && !ctx.listener && !isOrchestratorKey(officeId, agentId);
+    const trimmedInitialPrompt = (ctx.initialPrompt || '').trim();
     const binding: OnlineAgentBinding = {
       agentId,
       officeId,
@@ -807,6 +845,8 @@ export class TeamsService {
       keywords: normalizeKeywords(ctx.keywords),
       boundExistingThread: !!(threadCoords || channelListenerCoords),
       channelListener: isChannelListener || undefined,
+      ...(trimmedInitialPrompt ? { initialPrompt: trimmedInitialPrompt } : {}),
+      ...(ctx.spawnedFromChannelListener ? { spawnedFromChannelListener: true } : {}),
       ackDisabled: ctx.ackDisabled === true,
       initMessageDisabled: ctx.initMessageDisabled === true,
       online: false,
@@ -1047,7 +1087,12 @@ export class TeamsService {
           .join(', ')} (matched: ${(result.matchedKeywords ?? []).join(', ') || 'n/a'}).`,
       );
       for (const b of result.bindings) {
-        await this.dispatchPrompt(b, msg);
+        if (b.channelListener && this.deps.channelDispatcher) {
+          await this.dispatchChannelListenerRoot(b, msg);
+        } else {
+          const initialMsg = b.channelListener ? this.applyInitialPrompt(b, msg) : msg;
+          await this.dispatchPrompt(b, initialMsg);
+        }
       }
       return;
     }
@@ -1148,6 +1193,130 @@ export class TeamsService {
       return;
     }
     await this.dispatchPrompt(binding, msg);
+  }
+
+  /** Prepend a channel listener's configured `initialPrompt` once for a newly triggered root post. */
+  private applyInitialPrompt(listener: OnlineAgentBinding, msg: InboundMessage): InboundMessage {
+    const prefix = listener.initialPrompt?.trim();
+    if (!prefix) return msg;
+    const body = msg.content.trim();
+    return { ...msg, content: body ? `${prefix}\n\n${msg.content}` : prefix };
+  }
+
+  /**
+   * Channel-wide listener root-post dispatch: pick the next available inactive agent in the
+   * same office (round-robin), activate its session with `requireInactive`, bind it to the
+   * triggering root post as its dedicated thread inheriting the channel listener's settings,
+   * and dispatch the triggering prompt (with optional `initialPrompt` prepended once). If no
+   * inactive agent is available, reply "No agents available at this time." in the post's thread.
+   */
+  private async dispatchChannelListenerRoot(
+    listener: OnlineAgentBinding,
+    msg: InboundMessage,
+  ): Promise<void> {
+    const dispatcher = this.deps.channelDispatcher;
+    const rootId = msg.threadRootId || msg.messageId;
+    if (!dispatcher || !rootId) return;
+
+    const replyUnavailable = async (): Promise<void> => {
+      await this.safeReply({ ...listener, threadRootId: rootId }, 'No agents available at this time.');
+    };
+
+    let candidates: InactiveOfficeAgent[];
+    try {
+      candidates = await dispatcher.listInactiveAgents(listener.officeId);
+    } catch (e) {
+      twarn(`Channel listener pool lookup failed for ${listener.officeId}: ${(e as Error).message}`);
+      await replyUnavailable();
+      return;
+    }
+
+    const poolKey = `${listener.officeId}:${listener.channelId}`;
+    const lastId = this.channelRoundRobinCursor.get(poolKey);
+    let ordered = candidates;
+    if (lastId && candidates.length > 1) {
+      const idx = candidates.findIndex((c) => c.agentId === lastId);
+      if (idx >= 0) {
+        ordered = [...candidates.slice(idx + 1), ...candidates.slice(0, idx + 1)];
+      }
+    }
+
+    const isEligibleNow = (c: InactiveOfficeAgent): boolean => {
+      if (c.agentId === listener.agentId) return false;
+      const assignKey = `${listener.officeId}:${c.agentId}`;
+      if (this.pendingAssignments.has(assignKey)) return false;
+      const regKey = JSON.stringify([listener.officeId, c.agentId]);
+      if (this.registrations.has(regKey) || this.registrationThreads.has(regKey)) return false;
+      if (this.findBinding(listener.officeId, c.agentId)) return false;
+      return true;
+    };
+
+    const threadUrl = formatThreadLink({
+      teamId: listener.teamId,
+      channelId: listener.channelId,
+      tenantId: listener.tenantId,
+      threadRootId: rootId,
+    });
+
+    for (const candidate of ordered) {
+      if (!isEligibleNow(candidate)) continue;
+      const assignKey = `${listener.officeId}:${candidate.agentId}`;
+      this.pendingAssignments.add(assignKey);
+      this.channelRoundRobinCursor.set(poolKey, candidate.agentId);
+      try {
+        const activated = await dispatcher.activateInactiveAgent(listener.officeId, candidate.agentId);
+        if (!activated.success || !activated.sessionId) {
+          if (activated.alreadyActive) {
+            tlog(`Channel spawn skipped ${listener.officeId}:${candidate.agentId} (already active); trying next.`);
+          } else {
+            twarn(`Channel spawn failed to activate ${listener.officeId}:${candidate.agentId}: ${activated.error ?? 'unknown error'}`);
+          }
+          continue;
+        }
+        const reg = await this.register({
+          officeId: listener.officeId,
+          agentId: candidate.agentId,
+          displayName: candidate.displayName,
+          workingDir: candidate.workingDir,
+          readySessionId: activated.sessionId,
+          officeMentionType: listener.mentionType,
+          officeMentionValue: listener.mentionValue,
+          listener: true,
+          threadUrl,
+          keywords: listener.keywords,
+          keywordGatingEnabled: listener.keywordGatingEnabled,
+          ackDisabled: listener.ackDisabled,
+          initMessageDisabled: listener.initMessageDisabled,
+          spawnedFromChannelListener: true,
+        });
+        if (!reg.success) {
+          twarn(`Channel spawn failed to register ${listener.officeId}:${candidate.agentId}: ${reg.error ?? 'unknown error'}`);
+          await (dispatcher.deactivateAgent
+            ? dispatcher.deactivateAgent(listener.officeId, candidate.agentId)
+            : this.deps.gateway.resetSession?.(listener.officeId, candidate.agentId)
+          )?.catch((err: unknown) => {
+            twarn(`Channel spawn rollback failed for ${listener.officeId}:${candidate.agentId}: ${(err as Error).message}`);
+          });
+          continue;
+        }
+        const spawnedBinding = this.findBinding(listener.officeId, candidate.agentId);
+        if (!spawnedBinding) {
+          await (dispatcher.deactivateAgent
+            ? dispatcher.deactivateAgent(listener.officeId, candidate.agentId)
+            : this.deps.gateway.resetSession?.(listener.officeId, candidate.agentId)
+          )?.catch(() => {});
+          continue;
+        }
+        tlog(`Channel listener @${listener.handle} spawned @${spawnedBinding.handle} for thread ${rootId}.`);
+        await this.dispatchPrompt(spawnedBinding, this.applyInitialPrompt(listener, msg));
+        return;
+      } finally {
+        this.pendingAssignments.delete(assignKey);
+      }
+    }
+
+    tlog(`Channel listener @${listener.handle}: no inactive agents available in ${listener.officeId} for thread ${rootId}.`);
+    await replyUnavailable();
   }
 
   /**

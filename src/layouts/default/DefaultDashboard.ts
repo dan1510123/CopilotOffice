@@ -224,7 +224,29 @@ export const defaultDashboard: DashboardRenderer = {
     const teamsOnline = ctx.teamsOnlineAgentIds ?? new Set<string>();
     const teamsPending = ctx.teamsPendingActions ?? new Map<string, 'connecting' | 'disconnecting'>();
     const t = getDashboardTypography();
+    const isListenerOfficeHeader = !!office?.config.teamsListener;
     let html = '';
+
+    if (isListenerOfficeHeader) {
+      const hasResettableListener = agents.some((a) =>
+        office?.agents.get(a.id)?.state === 'active'
+        || teamsOnline.has(a.id)
+        || !!ctx.teamsBoundAgentIds?.has(a.id)
+        || isAgentConfiguredListener(office?.config, a.id),
+      );
+      html += `
+        <div class="listener-dashboard-toolbar" style="
+          display: flex; align-items: center; justify-content: space-between; gap: 10px;
+          padding: 8px 12px; margin-bottom: 10px;
+          background: var(--co-bg-card); border: 1px solid var(--co-border-subtle); border-radius: 10px;
+        ">
+          <span style="font-size: 11px; color: var(--co-text-secondary); font-weight: 600;">🎧 Listener Office</span>
+          <button type="button" class="listener-reset-all-btn ui-btn ui-btn--danger"
+            title="Disconnect Teams, clear listener configs, and reset sessions for all agents in this office"
+            ${hasResettableListener ? '' : 'disabled'}>↺ Reset All</button>
+        </div>
+      `;
+    }
 
     const pcCardSelected = selectedAgentId === 'pc-terminal';
     html += `
@@ -291,6 +313,11 @@ export const defaultDashboard: DashboardRenderer = {
       // reads "🚩 Flag" when off and "✓ Resolve" (filled gold) when on.
       const flagBtnHtml = `<button class="session-flag-btn ui-btn ${isFlagged ? 'ui-btn--flagged' : 'ui-btn--flag'}" data-agent="${agent.id}"
               title="${isFlagged ? 'Resolve — clear the Needs Attention flag' : 'Flag this agent — Needs attention (come back to it)'}">${isFlagged ? '✓ Resolve' : '🚩 Flag'}</button>`;
+      const isListenerResettable = isListenerOffice && (hasSession || isTeamsOnline || !!ctx.teamsBoundAgentIds?.has(agent.id) || isConfiguredListener);
+      const listenerResetBtnHtml = isListenerResettable
+        ? `<button type="button" class="session-listener-reset-btn ui-btn ui-btn--ghost" data-agent="${agent.id}"
+              title="Disconnect Teams, clear this agent's listener config, and reset its session">↺ Reset</button>`
+        : '';
       const metaTitle = meta?.title || '';
       const metaSessionId = meta?.sessionId || '';
       // The title chip persists on cached session meta, decoupled from the live
@@ -343,6 +370,7 @@ export const defaultDashboard: DashboardRenderer = {
               title="Close this agent's session (agent returns to slacking)">✖ Close Session</button>
             ${teamsEnabled ? `<button class="session-teams-btn ui-btn ${teamsBtnClass}" data-agent="${agent.id}"
               title="${teamsButtonTitle}"${pendingTeamsAction ? ' disabled aria-busy="true"' : ''}>${teamsButtonLabel}</button>` : ''}
+            ${listenerResetBtnHtml}
             <button class="session-edit-btn ui-btn ui-btn--ghost" data-agent="${agent.id}" style="
               padding: 5px 9px;
             " title="Edit session title">✏️</button>
@@ -365,6 +393,7 @@ export const defaultDashboard: DashboardRenderer = {
           <div style="display: flex; align-items: center; gap: 8px; flex-shrink: 0;">
             ${teamsEnabled ? `<button class="session-teams-btn ui-btn ${teamsBtnClass}" data-agent="${agent.id}"
               title="${teamsButtonTitle}"${pendingTeamsAction ? ' disabled aria-busy="true"' : ''}>${teamsButtonLabel}</button>` : ''}
+            ${listenerResetBtnHtml}
             ${flagBtnHtml}
           </div>
         </div>
