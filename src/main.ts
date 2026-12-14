@@ -1509,7 +1509,9 @@ function showOfficeSettingsPopover(officeId: string, anchorEl: HTMLElement) {
 
   // Listener office (spec 023): one config row per agent (seated or already configured).
   const existingTeamsAgents = office.config.teamsAgents ?? {};
-  const seatedIds = buildAgentCatalog([office.config])
+  const agentCatalog = buildAgentCatalog([office.config]);
+  const agentNames = new Map(agentCatalog.map((agent) => [agent.agentId, agent.name]));
+  const seatedIds = agentCatalog
     .filter((agent) => agent.source === 'idle-seated')
     .map((agent) => agent.agentId);
   const listenerAgentIds = Array.from(new Set([...seatedIds, ...Object.keys(existingTeamsAgents)]));
@@ -1520,9 +1522,10 @@ function showOfficeSettingsPopover(officeId: string, anchorEl: HTMLElement) {
       const kwVal = escapeHtml((cfg?.keywords ?? []).join(', '));
       const gating = cfg?.keywordGatingEnabled ?? false;
       const ackDisabled = cfg?.ackDisabled ?? false;
+      const name = agentNames.get(aid);
       return `
     <div class="osp-ta-row" data-agent="${escapeHtml(aid)}" style="border:1px solid var(--co-border);border-radius:6px;padding:6px 8px;margin-bottom:6px;">
-      <div style="font-size:11px;color:var(--co-text-strong);margin-bottom:4px;">${escapeHtml(aid)}</div>
+      <div style="font-size:11px;color:var(--co-text-strong);margin-bottom:4px;">${name ? `${escapeHtml(name)} <span style="color:var(--co-text-muted);">(${escapeHtml(aid)})</span>` : escapeHtml(aid)}</div>
       <input class="osp-ta-thread" type="text" value="${threadVal}" placeholder="Teams thread link (required to enable)" style="width:100%;padding:5px 7px;margin-bottom:5px;background:var(--co-bg-inset);border:1px solid var(--co-border);border-radius:5px;color:var(--co-text-secondary);font-family:inherit;font-size:10px;box-sizing:border-box;" />
       <div style="display:flex;gap:6px;align-items:center;">
         <input class="osp-ta-keywords" type="text" value="${kwVal}" placeholder="keywords, comma-separated" style="flex:1;padding:5px 7px;background:var(--co-bg-inset);border:1px solid var(--co-border);border-radius:5px;color:var(--co-text-secondary);font-family:inherit;font-size:10px;box-sizing:border-box;" />
@@ -2624,6 +2627,7 @@ function registerOrchestratorSpec017Resolvers(): void {
 
 
 let lastTerminalContentHtml = '';
+let overviewHasPartialUpdates = false;
 let lastStatusBarHtml = '';
 let cachedSessionMeta: Record<string, SessionMetaSnapshot> = {};
 const sessionMetaRefresh = new SessionMetaRefresh<Record<string, SessionMetaSnapshot>>();
@@ -2642,6 +2646,7 @@ let activeSessionTitleEditAgentId: string | null = null;
 // are declared earlier, near the other top-of-module render state — see the
 // comment there for why.)
 const teamsOnlineAgentIds = new Set<string>();
+const teamsHealthByAgent = new Map<string, 'connected' | 'disconnected' | 'error'>();
 const teamsPendingActions = new Map<string, 'connecting' | 'disconnecting'>();
 /** All agent ids with a Teams binding (online or pending reconnect) for the current office. */
 const teamsBoundAgentIds = new Set<string>();
@@ -2666,10 +2671,12 @@ async function refreshTeamsDashboardState(): Promise<void> {
     teamsAgentsPaused = !!(statusRes?.success && (statusRes as { agentsPaused?: boolean }).agentsPaused);
     teamsOnlineAgentIds.clear();
     teamsBoundAgentIds.clear();
+    teamsHealthByAgent.clear();
     if (statusRes?.success) {
       for (const b of statusRes.bindings) {
         if (b.officeId !== officeManager.currentOfficeId) continue;
         teamsBoundAgentIds.add(b.agentId);
+        teamsHealthByAgent.set(b.agentId, b.health);
         if (b.online) teamsOnlineAgentIds.add(b.agentId);
       }
     }
@@ -2734,7 +2741,7 @@ async function toggleTeamsRemoteFromOverview(agentId: string): Promise<void> {
   if (teamsPendingActions.has(agentId)) return;
   const officeId = officeManager.currentOfficeId || 'office-0';
   const disconnect = teamsOnlineAgentIds.has(agentId)
-    || (teamsAgentsPaused && teamsBoundAgentIds.has(agentId));
+    || (!officeManager.getOffice(officeId)?.config.teamsListener && teamsAgentsPaused && teamsBoundAgentIds.has(agentId));
   teamsPendingActions.set(agentId, disconnect ? 'disconnecting' : 'connecting');
   updateTerminalContent();
   try {
@@ -2844,18 +2851,19 @@ function updateTerminalContentNow() {
     formatRelativeTime,
     teamsEnabled: teamsFeatureEnabled,
     teamsOnlineAgentIds,
+    teamsHealthByAgent,
     teamsPaused: teamsAgentsPaused,
     teamsBoundAgentIds,
     teamsPendingActions,
     flaggedAgentIds,
   });
 
-  if (html !== lastTerminalContentHtml) {
+  if (html !== lastTerminalContentHtml || overviewHasPartialUpdates) {
     // While a session-title edit is active, avoid the destructive innerHTML swap
     // (it would kill the focused input). Patch only the activity-driven regions
     // in place, leaving the Session Info panel — and its live input — untouched.
-    // We intentionally do NOT update lastTerminalContentHtml here, so a clean
-    // full render happens once editing ends and the cached html differs.
+    // Keep track of partial updates so later changes that return to the cached
+    // HTML still patch the DOM and a full render follows once editing ends.
     if (
       activeSessionTitleEditAgentId &&
       overviewContent.querySelector('.session-title-display input') &&
@@ -2872,6 +2880,7 @@ function updateTerminalContentNow() {
         formatRelativeTime,
         teamsEnabled: teamsFeatureEnabled,
         teamsOnlineAgentIds,
+        teamsHealthByAgent,
         teamsPaused: teamsAgentsPaused,
         teamsBoundAgentIds,
         teamsPendingActions,
@@ -2879,6 +2888,7 @@ function updateTerminalContentNow() {
       });
       if (regions) {
         patchOverviewDynamicRegions(regions);
+        overviewHasPartialUpdates = true;
         drawOverviewSprites();
         if (appMode === 'serious') {
           seriousTerminalController?.refreshCardFromOverview();
@@ -2888,6 +2898,7 @@ function updateTerminalContentNow() {
     }
     lastTerminalContentHtml = html;
     overviewContent.innerHTML = html;
+    overviewHasPartialUpdates = false;
   }
   drawOverviewSprites();
   if (appMode === 'serious') {

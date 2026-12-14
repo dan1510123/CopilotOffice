@@ -371,12 +371,17 @@ export class TeamsService {
     const state = await this.deps.store.load();
     // 30-day GC (FR-024a).
     const { kept, removed } = gcStale(state.bindings, this.now());
-    this.bindings = kept.map((b) => ({ ...b, online: false })); // reconnect is event-driven
+    this.bindings = kept.map((b) => ({
+      ...b, online: false, ...(b.boundExistingThread ? { pausedByUser: false } : {}),
+    })); // reconnect is event-driven
     this.knownThreads = state.knownThreads;
     this.registrationThreads.clear();
     for (const thread of this.knownThreads) {
       const b = thread.registrationBinding;
-      if (b) this.registrationThreads.set(JSON.stringify([b.officeId, b.agentId]), b);
+      if (b) {
+        if (b.boundExistingThread) b.pausedByUser = false;
+        this.registrationThreads.set(JSON.stringify([b.officeId, b.agentId]), b);
+      }
     }
     // A pause persists across restarts (pausedByUser survives on each binding),
     // but `agentsPaused` itself is in-memory only — recompute it from the
@@ -385,7 +390,7 @@ export class TeamsService {
     // sits dark (reconcile() correctly keeps skipping them either way; this
     // only fixes what the status/pill SHOWS).
     this.agentsPaused = [...this.bindings, ...this.registrationThreads.values()]
-      .some((b) => b.pausedByUser && !isOrchestratorKey(b.officeId, b.agentId));
+      .some((b) => b.pausedByUser && !b.boundExistingThread && !isOrchestratorKey(b.officeId, b.agentId));
     tlog(`Loaded ${this.bindings.length} persisted binding(s), ${this.knownThreads.length} known thread(s).`);
     if (removed.length > 0) {
       await this.persist();
@@ -481,7 +486,7 @@ export class TeamsService {
     this.pauseEpoch++;
     let onlineCount = 0;
     for (const b of this.bindings) {
-      if (isOrchestratorKey(b.officeId, b.agentId)) continue;
+      if (b.boundExistingThread || isOrchestratorKey(b.officeId, b.agentId)) continue;
       // Tag EVERY non-orchestrator binding, not just currently-online ones —
       // one that's offline-but-reconnecting (e.g. right after app start, or a
       // dropped session mid-retry) must also be marked so reconcile()'s
@@ -525,7 +530,7 @@ export class TeamsService {
     if (!this.deps.getSettings().enabled) {
       return { outcome: 'unavailable', count: 0, message: 'Teams remote is disabled in settings.' };
     }
-    const toResume = this.bindings.filter((b) => b.pausedByUser);
+    const toResume = this.bindings.filter((b) => b.pausedByUser && !b.boundExistingThread);
     for (const b of toResume) b.pausedByUser = false;
     this.agentsPaused = false;
     for (const b of toResume) this.deps.emitStatus(this.toStatus(b));
@@ -590,7 +595,7 @@ export class TeamsService {
       (ctx.deadline !== undefined && Date.now() >= ctx.deadline) ||
       epoch !== this.registrationEpoch ||
       intent !== (this.registrationIntents.get(key) ?? 0) ||
-      (!isOrchestratorKey(ctx.officeId, ctx.agentId) && pauseEpoch !== this.pauseEpoch) ||
+      (!ctx.listener && !isOrchestratorKey(ctx.officeId, ctx.agentId) && pauseEpoch !== this.pauseEpoch) ||
       !this.deps.getSettings().enabled;
     const promise = Promise.resolve()
       .then(() => this.registerOnce(ctx, key, cancelled))
@@ -757,7 +762,7 @@ export class TeamsService {
       this.rememberPosted(threadRootId);
     }
 
-    const paused = this.agentsPaused && !isOrchestratorKey(officeId, agentId);
+    const paused = this.agentsPaused && !ctx.listener && !isOrchestratorKey(officeId, agentId);
     const binding: OnlineAgentBinding = {
       agentId,
       officeId,
@@ -807,7 +812,7 @@ export class TeamsService {
   ): Promise<RegisterResult> {
     const { officeId, agentId, handle, threadWebUrl } = binding;
     const wasOnline = binding.online;
-    binding.pausedByUser = this.agentsPaused && !isOrchestratorKey(officeId, agentId);
+    binding.pausedByUser = this.agentsPaused && !binding.boundExistingThread && !isOrchestratorKey(officeId, agentId);
     this.registrationThreads.set(key, binding);
     const thread = this.knownThreads.find((t) => t.threadRootId === binding.threadRootId);
     if (thread) delete thread.registrationBinding;
@@ -2580,6 +2585,11 @@ export class TeamsService {
     const prev = this.lastTransportHealth;
     this.lastTransportHealth = health;
     if (!this.hasBoundAgents()) return;
+    if (health !== prev) {
+      for (const binding of this.bindings) {
+        if (binding.online) this.deps.emitStatus(this.toStatus(binding));
+      }
+    }
     if (health === 'connected' && prev !== 'connected' && prev !== 'unknown') {
       this.deps.emitToast({ level: 'info', message: 'Teams: reconnected.' });
     }

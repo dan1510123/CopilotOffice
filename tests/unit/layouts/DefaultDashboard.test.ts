@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { defaultDashboard } from '../../../src/layouts/default/DefaultDashboard';
+import { fleetDashboard } from '../../../src/layouts/fleet/FleetDashboard';
 import { defaultClickHandler } from '../../../src/layouts/default/DefaultClickHandler';
 import { AgentConfig } from '../../../src/config/agents';
 import { OfficeManager, type AgentStatus, type OfficeData } from '../../../src/office/officeManager';
@@ -44,6 +45,35 @@ function ctx(meta: Record<string, { title: string; sessionId?: string }>): Dashb
 }
 
 describe('DefaultDashboard — partial refresh (renderDynamicRegions)', () => {
+  it('shows thread connection and pause state consistently in full and partial renders', () => {
+    const context = ctx({});
+    context.teamsEnabled = true;
+    context.teamsOnlineAgentIds = new Set(['a1']);
+    context.teamsBoundAgentIds = new Set(['a1']);
+    document.body.innerHTML = defaultDashboard.renderCards(context);
+    expect(document.querySelector('[data-teams-thread-agent="a1"]')?.textContent).toContain('Teams thread connected');
+
+    context.teamsHealthByAgent = new Map([['a1', 'error']]);
+    expect(defaultDashboard.renderCards(context)).toContain('Teams thread reconnecting');
+    expect(defaultDashboard.renderDynamicRegions!(context)!.find((r) => r.selector === '[data-teams-thread-agent="a1"]')?.html).toContain('Teams thread reconnecting');
+    context.teamsHealthByAgent.clear();
+    context.teamsOnlineAgentIds.clear();
+    context.teamsPaused = true;
+    const region = defaultDashboard.renderDynamicRegions!(context)!.find((r) => r.selector === '[data-teams-thread-agent="a1"]');
+    expect(region?.html).toContain('Teams thread paused');
+    expect(defaultDashboard.renderCards(context)).toContain(region!.html);
+
+    context.teamsPaused = false;
+    expect(defaultDashboard.renderDynamicRegions!(context)!.find((r) => r.selector === '[data-teams-thread-agent="a1"]')?.html).toBe('');
+    context.teamsOnlineAgentIds.add('a1');
+    context.teamsPaused = true;
+    context.office!.config.teamsListener = true;
+    expect(defaultDashboard.renderCards(context)).toContain('Teams thread connected');
+    expect(defaultDashboard.renderCards(context)).not.toContain('Teams thread paused');
+    expect(fleetDashboard.renderCards(context)).toContain('Teams thread connected');
+    context.teamsEnabled = false;
+    expect(defaultDashboard.renderCards(context)).not.toContain('Teams thread connected');
+  });
   it('keeps compact voice controls outside the session action row and gates inactive agents', () => {
     const context = ctx({});
     document.body.innerHTML = defaultDashboard.renderCards(context);

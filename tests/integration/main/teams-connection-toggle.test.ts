@@ -143,7 +143,10 @@ describe('integration/teams connection toggle (top bar)', () => {
     canvasContextSpy = null;
   });
 
-  async function bootstrapMain(settingsOverrides?: Partial<{ enabled: boolean; defaultChannelUrl: string }>) {
+  async function bootstrapMain(
+    settingsOverrides?: Partial<{ enabled: boolean; defaultChannelUrl: string }>,
+    sessionMeta: Record<string, { title: string; sessionId: string }> = {},
+  ) {
     vi.resetModules();
     setupPhaserMock();
     setupMainDependencyMocks();
@@ -174,7 +177,7 @@ describe('integration/teams connection toggle (top bar)', () => {
     const bridge = installMockCopilotBridge({
       onTerminalPreloadStatus: vi.fn(),
       queryAgentStatuses: vi.fn().mockResolvedValue({}),
-      getAllSessionMeta: vi.fn().mockResolvedValue({}),
+      getAllSessionMeta: vi.fn().mockResolvedValue(sessionMeta),
       terminalExists: vi.fn().mockResolvedValue(false),
       terminalStart: vi.fn().mockResolvedValue({ success: true, sessionId: 'sess-smoke' }),
       terminalAttach: vi.fn().mockResolvedValue({ success: true, scrollback: '' }),
@@ -276,6 +279,7 @@ describe('integration/teams connection toggle (top bar)', () => {
     expect(popover).not.toBeNull();
     const row = popover?.querySelector<HTMLElement>('.osp-ta-row[data-agent="generalist"]');
     expect(row).not.toBeNull();
+    expect(row?.textContent).toContain('Gene (generalist)');
     const threadUrl = 'https://teams.microsoft.com/l/message/19%3Aabc%40thread.tacv2/root?groupId=team-1';
     popover!.querySelector<HTMLInputElement>('.osp-teams-listener')!.checked = true;
     row!.querySelector<HTMLInputElement>('.osp-ta-thread')!.value = threadUrl;
@@ -291,5 +295,64 @@ describe('integration/teams connection toggle (top bar)', () => {
       officeId: 'office-0', agentId: 'generalist', listener: true, threadUrl,
       keywords: ['bug', 'help'], keywordGatingEnabled: true, ackDisabled: true,
     }));
+  }, 15000);
+
+  it('keeps a listener tile online when ordinary Teams connections are paused', async () => {
+    const { bridge } = await bootstrapMain({
+      enabled: true,
+      defaultChannelUrl: 'https://teams.microsoft.com/l/channel/x',
+    });
+    const { officeManager } = await import('../../../src/office/officeManager');
+    officeManager.updateOffice('office-0', { teamsListener: true });
+    const binding = {
+      officeId: 'office-0', agentId: 'generalist', online: true,
+      handle: 'gene', health: 'connected' as const, workingDir: '.',
+    };
+    vi.mocked(bridge.teamsStatus).mockResolvedValue({
+      success: true, connected: true, agentsPaused: true, bindings: [binding],
+    });
+    getTogglePill()?.click();
+    await flushUi();
+    const card = document.querySelector<HTMLElement>('.agent-card[data-agent="generalist"]');
+    expect(card?.textContent).toContain('Teams thread connected');
+    expect(card?.querySelector('.session-teams-btn')?.textContent).toContain('Teams Online');
+    expect(card?.textContent).not.toContain('Teams Paused');
+    card?.querySelector<HTMLButtonElement>('.session-teams-btn')?.click();
+    await flushUi();
+    expect(bridge.teamsStop).toHaveBeenCalledWith({ officeId: 'office-0', agentId: 'generalist' });
+  }, 15000);
+
+  it('updates thread health through a disconnect and recovery while a title edit stays open', async () => {
+    const { bridge } = await bootstrapMain(
+      { enabled: true, defaultChannelUrl: 'https://teams.microsoft.com/l/channel/x' },
+      { generalist: { title: 'Title', sessionId: 'session-1' } },
+    );
+    const binding = {
+      officeId: 'office-0', agentId: 'generalist', online: true,
+      handle: 'gene', health: 'connected' as 'connected' | 'error', workingDir: '.',
+    };
+    const listeners = vi.mocked(bridge.onTeamsStatusChanged).mock.calls.map(([cb]) => cb);
+    expect(listeners.length).toBeGreaterThan(0);
+    const notify = (status: typeof binding) => {
+      for (const cb of listeners) cb(status);
+    };
+    vi.mocked(bridge.teamsStatus).mockImplementation(async () => ({
+      success: true, connected: true, agentsPaused: false, bindings: [{ ...binding }],
+    }));
+    notify(binding);
+    await flushUi();
+    expect(document.querySelector('[data-teams-thread-agent="generalist"]')?.textContent).toContain('Teams thread connected');
+    document.querySelector<HTMLElement>('.session-title-display[data-agent="generalist"]')?.click();
+    const input = document.querySelector<HTMLInputElement>('.session-title-display[data-agent="generalist"] input');
+    expect(input).not.toBeNull();
+    binding.health = 'error';
+    notify(binding);
+    await flushUi();
+    expect(document.querySelector('[data-teams-thread-agent="generalist"]')?.textContent).toContain('Teams thread reconnecting');
+    binding.health = 'connected';
+    notify(binding);
+    await flushUi();
+    expect(document.querySelector('[data-teams-thread-agent="generalist"]')?.textContent).toContain('Teams thread connected');
+    expect(document.querySelector('.session-title-display[data-agent="generalist"] input')).toBe(input);
   }, 15000);
 });

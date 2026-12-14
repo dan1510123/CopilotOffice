@@ -1190,7 +1190,8 @@ export class TerminalOverlay {
       const officeId = this.attachedOfficeId ?? this.getOfficeId();
       const status = await window.copilotBridge.teamsStatus({ officeId, agentId: this.currentAgentId ?? undefined });
       online = !!status?.connected;
-      paused = !!status?.agentsPaused && (online || status.bindings.length > 0);
+      paused = !officeManager.getOffice(officeId)?.config.teamsListener
+        && !!status?.agentsPaused && (online || status.bindings.length > 0);
     } catch {
       online = false;
     }
@@ -1220,7 +1221,8 @@ export class TerminalOverlay {
     try {
       const status = await window.copilotBridge.teamsStatus({ officeId, agentId });
       if (!status?.success) throw new Error('Failed to read Teams connection status');
-      disconnect = status.connected || (!!status.agentsPaused && status.bindings.length > 0);
+      disconnect = status.connected || (!officeManager.getOffice(officeId)?.config.teamsListener
+        && !!status.agentsPaused && status.bindings.length > 0);
     } catch (error) {
       showClipboardToast(`Teams: ${(error as Error).message}`, 'error');
       return;

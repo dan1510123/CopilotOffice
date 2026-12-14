@@ -66,15 +66,16 @@ function makeHarness(settingsOverride: Partial<TeamsSettings> = {}) {
     onSessionExit: () => () => {},
   };
 
+  const emitStatus = vi.fn();
   const service = new TeamsService({
     store, tokens, graph, source, gateway,
     getSettings: () => effectiveSettings,
-    emitStatus: () => {},
+    emitStatus,
     emitToast: () => {},
     turnSettleMs: 5,
   });
 
-  return { service, graph, createThread, replied, submitted, inbound: () => emit };
+  return { service, graph, store, source, emitStatus, createThread, replied, submitted, inbound: () => emit };
 }
 
 function msg(overrides: Partial<InboundMessage>): InboundMessage {
@@ -125,7 +126,7 @@ describe('Teams listener office (spec 023)', () => {
     expect(h.createThread).not.toHaveBeenCalled();
   });
 
-  it('does not silently reuse a different existing or paused binding', async () => {
+  it('does not silently reuse a different existing binding', async () => {
     const h = makeHarness();
     await h.service.start();
     const base = { officeId: 'office-L', agentId: 'debugger', displayName: 'Dan', workingDir: '.' };
@@ -139,7 +140,7 @@ describe('Teams listener office (spec 023)', () => {
     expect(await h.service.register({ ...listener, threadUrl: '' })).toMatchObject({ success: false, error: 'no-thread' });
     expect(await h.service.register({ ...listener, keywords: ['different'] }))
       .toMatchObject({ success: false, error: expect.stringContaining('Disconnect') });
-    expect(await h.service.register(listener)).toMatchObject({ success: true, state: 'paused' });
+    expect(await h.service.register(listener)).toMatchObject({ success: true, state: 'online' });
     await h.service.stop();
   });
 
@@ -155,7 +156,7 @@ describe('Teams listener office (spec 023)', () => {
     await h.service.stop();
   });
 
-  it('does not fan out root posts to paused listener agents', async () => {
+  it('keeps listener agents active and routing while ordinary Teams connections are paused', async () => {
     const h = makeHarness();
     await h.service.start();
     await h.service.register({
@@ -164,8 +165,79 @@ describe('Teams listener office (spec 023)', () => {
     });
     await h.service.pauseAgentConnections();
     await h.service.handleInbound(msg({ content: 'a bug was reported' }));
-    expect(h.submitted).toHaveLength(0);
+    await vi.waitFor(() => expect(h.submitted).toContainEqual({ agentId: 'debugger', prompt: 'a bug was reported' }));
+    expect(h.service.getStatus('office-L', 'debugger')?.online).toBe(true);
     expect(h.service.isAgentsPaused()).toBe(true);
+    await h.service.stop();
+  });
+
+  it('brings a listener online while ordinary Teams connections are paused', async () => {
+    const h = makeHarness();
+    await h.service.start();
+    await h.service.pauseAgentConnections();
+    const result = await h.service.register({
+      officeId: 'office-L', agentId: 'debugger', displayName: 'Dan', workingDir: '.',
+      listener: true, threadUrl: threadUrl('rootDan'), keywordGatingEnabled: true, keywords: ['bug'],
+    });
+    expect(result).toMatchObject({ success: true, state: 'online' });
+    expect(h.service.isAgentsPaused()).toBe(true);
+    await h.service.stop();
+  });
+
+  it('emits updated listener status when receive transport health changes', async () => {
+    const h = makeHarness();
+    await h.service.start();
+    await h.service.register({
+      officeId: 'office-L', agentId: 'debugger', displayName: 'Dan', workingDir: '.',
+      listener: true, threadUrl: threadUrl('rootDan'), keywords: [], keywordGatingEnabled: false,
+    });
+    h.emitStatus.mockClear();
+    h.source.health = 'error';
+    await h.service.reconcileNow();
+    expect(h.emitStatus).toHaveBeenCalledWith(expect.objectContaining({
+      officeId: 'office-L', agentId: 'debugger', online: true, health: 'error',
+    }));
+    h.emitStatus.mockClear();
+    h.source.health = 'connected';
+    await h.service.reconcileNow();
+    expect(h.emitStatus).toHaveBeenCalledWith(expect.objectContaining({
+      officeId: 'office-L', agentId: 'debugger', online: true, health: 'connected',
+    }));
+    await h.service.stop();
+  });
+
+  it('does not cancel listener registration when the ordinary Teams pause changes mid-join', async () => {
+    const h = makeHarness();
+    await h.service.start();
+    let finish!: (value: { messageId: string }) => void;
+    vi.mocked(h.graph.replyToThread).mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const registration = h.service.register({
+      officeId: 'office-L', agentId: 'debugger', displayName: 'Dan', workingDir: '.',
+      listener: true, threadUrl: threadUrl('rootDan'), keywords: [], keywordGatingEnabled: false,
+    });
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    await h.service.pauseAgentConnections();
+    finish({ messageId: 'join-reply' });
+    expect(await registration).toMatchObject({ success: true, state: 'online' });
+    expect(h.service.isAgentsPaused()).toBe(true);
+    await h.service.stop();
+  });
+
+  it('restores a listener that was persisted as paused before pause isolation', async () => {
+    const h = makeHarness();
+    await h.service.start();
+    await h.service.register({
+      officeId: 'office-L', agentId: 'debugger', displayName: 'Dan', workingDir: '.',
+      listener: true, threadUrl: threadUrl('rootDan'), keywords: [], keywordGatingEnabled: false,
+    });
+    await h.service.stop();
+    const state = await h.store.load();
+    state.bindings[0].pausedByUser = true;
+    await h.store.save(state);
+    await h.service.start();
+    await h.service.reconcileNow();
+    expect(h.service.getStatus('office-L', 'debugger')?.online).toBe(true);
+    expect(h.service.isAgentsPaused()).toBe(false);
     await h.service.stop();
   });
 

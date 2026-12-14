@@ -3,6 +3,7 @@ import { teamsLabel } from '../../ui/teamsIcon';
 import type { AgentConfig } from '../../config/agents';
 import { STATUS_PRESENTATION, resolveStatusKey, describeActivity } from '../../config/agentStatusPresentation';
 import { voiceControls } from '../../ui/voiceControls';
+import { teamsThreadIndicator } from '../teamsThreadIndicator';
 
 /**
  * Dynamic (activity-driven) fragments of a single agent card. These are the only
@@ -269,7 +270,7 @@ export const defaultDashboard: DashboardRenderer = {
       const d = buildAgentDynamics(agent, ctx, t);
       const isTeamsOnline = teamsOnline.has(agent.id);
       const pendingTeamsAction = teamsPending.get(agent.id);
-      const isTeamsPaused = !!ctx.teamsPaused && !pendingTeamsAction && (isTeamsOnline || !!ctx.teamsBoundAgentIds?.has(agent.id));
+      const isTeamsPaused = !office?.config.teamsListener && !!ctx.teamsPaused && !pendingTeamsAction && (isTeamsOnline || !!ctx.teamsBoundAgentIds?.has(agent.id));
       const teamsBtnClass = isTeamsPaused ? 'ui-btn--teams-paused' : (isTeamsOnline ? 'ui-btn--teams-online' : 'ui-btn--teams');
       const teamsButtonLabel = pendingTeamsAction
         ? `<span class="ui-btn__spinner" aria-hidden="true"></span>${pendingTeamsAction === 'disconnecting' ? 'Disconnecting…' : 'Connecting…'}`
@@ -419,6 +420,7 @@ export const defaultDashboard: DashboardRenderer = {
                 <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 5px;">
                   ${titleChipHtml}
                   ${sessionIdBadgeHtml}
+                  <div data-teams-thread-agent="${agent.id}">${teamsThreadIndicator(ctx, agent.id)}</div>
                 </div>
                 <div data-status-panel-agent="${agent.id}" style="flex-shrink: 0;">${d.statusPillInner}</div>
               </div>
@@ -463,6 +465,10 @@ export const defaultDashboard: DashboardRenderer = {
           animation: d.ringAnimation,
           opacity: d.ringOpacity,
         },
+      });
+      regions.push({
+        selector: `[data-teams-thread-agent="${agent.id}"]`,
+        html: teamsThreadIndicator(ctx, agent.id),
       });
       regions.push({
         selector: `[data-status-panel-agent="${agent.id}"]`,
