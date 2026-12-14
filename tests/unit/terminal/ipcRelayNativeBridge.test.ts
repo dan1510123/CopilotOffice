@@ -26,6 +26,19 @@ function connectedRelay(window: unknown = null) {
 describe('TerminalRelay native-bridge seams', () => {
   afterEach(() => vi.useRealTimers());
 
+  it('preserves office identity on notification-producing activity events', () => {
+    const send = vi.fn();
+    const { deliver } = connectedRelay({ isDestroyed: () => false, webContents: { send } });
+    deliver({ type: 'copilot-tool-start', officeId: 'office-a', agentId: 'generalist', toolName: 'edit', toolId: 't1', status: 'Editing' });
+    deliver({ type: 'copilot-tool-complete', officeId: 'office-a', agentId: 'generalist', toolId: 't1', success: true });
+    deliver({ type: 'copilot-turn-start', officeId: 'office-a', agentId: 'generalist' });
+    deliver({ type: 'copilot-ask-user', officeId: 'office-a', agentId: 'generalist', toolId: 't1', requestId: 'q1', question: 'Continue?', options: [], freeform: true });
+    expect(send).toHaveBeenCalledWith('copilot-tool-start', 'generalist', 'edit', 't1', 'Editing', 'office-a');
+    expect(send).toHaveBeenCalledWith('copilot-tool-complete', 'generalist', 't1', true, 'office-a');
+    expect(send).toHaveBeenCalledWith('copilot-turn-start', 'generalist', 'office-a');
+    expect(send).toHaveBeenCalledWith('copilot-ask-user', 'generalist', 't1', 'q1', 'Continue?', [], true, 'office-a');
+  });
+
   it('expires disconnected startup requests and never sends them on reconnect', async () => {
     vi.useFakeTimers();
     const { relay, sent, deliver } = connectedRelay();
