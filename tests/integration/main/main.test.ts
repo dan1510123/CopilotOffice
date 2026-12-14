@@ -2,8 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installMockCopilotBridge } from '../../setup/copilot-bridge-mock';
 
 interface BridgeCallbacks {
-  preloadStatus?: (agentId: string, status: 'preloading' | 'ready' | 'failed') => void;
+  preloadStatus?: (agentId: string, status: 'preloading' | 'ready' | 'failed', officeId?: string) => void;
+  nativeClick?: (target: { officeId: string; agentId: string }) => void;
 }
+
+let officeScene: unknown;
+const terminalOpens: string[] = [];
+const seriousOpen = vi.fn(async (_options: { officeId: string; agentId: string }) => {});
 
 class MockPhaserEventEmitter {
   private handlers = new Map<string, Array<(...args: unknown[]) => void>>();
@@ -33,6 +38,7 @@ class MockPhaserEventEmitter {
   }
 
   emit(event: string, ...args: unknown[]): boolean {
+    if (event === 'open:agent:terminal') terminalOpens.push(String(args[0]));
     const list = this.handlers.get(event) ?? [];
     for (const cb of list) cb(...args);
     return list.length > 0;
@@ -48,7 +54,7 @@ function setupPhaserMock(): void {
       get: vi.fn(() => ({ key: '__MISSING' })),
       getBase64: vi.fn(() => 'data:image/png;base64,'),
     };
-    scene = { getScene: vi.fn(() => ({ textures: this.textures })) };
+    scene = { getScene: vi.fn(() => officeScene) };
 
     constructor(_config: unknown) {}
   }
@@ -65,11 +71,26 @@ function setupPhaserMock(): void {
 
 function setupMainDependencyMocks(): void {
   vi.doMock('../../../src/scenes/BootScene', () => ({ BootScene: class MockBootScene {} }));
-  vi.doMock('../../../src/scenes/OfficeScene', () => ({ OfficeScene: class MockOfficeScene {} }));
+  vi.doMock('../../../src/scenes/OfficeScene', () => {
+    class MockOfficeScene {
+      getOfficeShortcutFocus() { return 'game'; }
+    }
+    officeScene = new MockOfficeScene();
+    return { OfficeScene: MockOfficeScene };
+  });
+  vi.doMock('../../../src/ui/SeriousTerminalController', () => ({
+    SeriousTerminalController: class {
+      closeView = vi.fn(async () => {});
+      openAgentTerminal = seriousOpen;
+      isVisible = () => false;
+      refreshCardFromOverview = vi.fn();
+    },
+  }));
   vi.doMock('../../../src/scenes/MeetingScene', () => ({ MeetingScene: class MockMeetingScene {} }));
   vi.doMock('../../../src/ui/SettingsPanel', () => ({
     SettingsPanel: class MockSettingsPanel {
       toggle = vi.fn();
+      isOpen = () => false;
       constructor(_notificationService: unknown, _callbacks: unknown) {}
     },
   }));
@@ -103,6 +124,8 @@ describe('integration/main bootstrap and wiring', () => {
   beforeEach(() => {
     document.body.innerHTML = '<div id="game-container"></div>';
     callbacks = {};
+    terminalOpens.length = 0;
+    seriousOpen.mockClear();
     setIntervalSpy = vi.spyOn(globalThis, 'setInterval')
       .mockReturnValue(1 as unknown as ReturnType<typeof setInterval>);
   });
@@ -118,6 +141,7 @@ describe('integration/main bootstrap and wiring', () => {
 
     const bridge = installMockCopilotBridge({
       onTerminalPreloadStatus: vi.fn((cb) => { callbacks.preloadStatus = cb; }),
+      onNativeNotificationClick: vi.fn((cb) => { callbacks.nativeClick = cb; return () => {}; }),
       queryAgentStatuses: vi.fn().mockResolvedValue({}),
       getAllSessionMeta: vi.fn().mockResolvedValue({}),
     });
@@ -197,12 +221,77 @@ describe('integration/main bootstrap and wiring', () => {
     await bootstrapMain();
 
     expect(callbacks.preloadStatus).toBeTypeOf('function');
-    callbacks.preloadStatus?.('generalist', 'ready');
+    callbacks.preloadStatus?.('generalist', 'ready', 'office-0');
     await flushUi();
 
     const toastContainer = document.getElementById('toast-container');
     expect(toastContainer).toBeTruthy();
     expect(toastContainer?.children.length).toBeGreaterThan(0);
     expect(toastContainer?.textContent).toContain('Gene');
+  });
+
+  it.each(['game', 'serious'])('opens a toast target in its original office in %s mode', async mode => {
+    localStorage.setItem('agencyOffice:appMode', mode);
+    await bootstrapMain();
+    const { officeManager } = await import('../../../src/office/officeManager');
+    const other = officeManager.createOffice('Other office', '.\\other');
+    findOfficeTab('Other office')!.click();
+    await flushUi();
+
+    callbacks.preloadStatus?.('generalist', 'ready', 'office-0');
+    expect(officeManager.getAgentStatus('office-0', 'generalist')?.unreadCount).toBe(1);
+    expect(officeManager.getAgentStatus(other.config.id, 'generalist')?.unreadCount ?? 0).toBe(0);
+    (document.querySelector('#toast-container > div') as HTMLElement).click();
+    await flushUi();
+
+    expect(officeManager.currentOfficeId).toBe('office-0');
+    if (mode === 'game') expect(terminalOpens).toEqual(['generalist']);
+    else expect(seriousOpen).toHaveBeenCalledWith(expect.objectContaining({ officeId: 'office-0', agentId: 'generalist' }));
+    expect(officeManager.getAgentStatus('office-0', 'generalist')?.unreadCount).toBe(0);
+  });
+
+  it.each(['game', 'serious'])('routes native activation to the correct office and agent in %s mode', async mode => {
+    localStorage.setItem('agencyOffice:appMode', mode);
+    await bootstrapMain();
+    const { officeManager } = await import('../../../src/office/officeManager');
+    const other = officeManager.createOffice('Native target', '.\\native');
+    const agentId = other.config.customAgents![0].id;
+    callbacks.nativeClick?.({ officeId: other.config.id, agentId });
+    await flushUi();
+    expect(officeManager.currentOfficeId).toBe(other.config.id);
+    if (mode === 'game') expect(terminalOpens).toEqual([agentId]);
+    else expect(seriousOpen).toHaveBeenCalledWith(expect.objectContaining({ officeId: other.config.id, agentId }));
+  });
+
+  it('keeps background tool state and notifications in the event office', async () => {
+    const { bridge } = await bootstrapMain();
+    const { officeManager } = await import('../../../src/office/officeManager');
+    const other = officeManager.createOffice('Background office', '.\\background');
+    const agent = other.config.customAgents![0];
+    vi.mocked(bridge.onCopilotToolStart).mock.calls[0][0](agent.id, 'ask_user', 'background-tool', 'Waiting', other.config.id);
+    expect(officeManager.getOffice(other.config.id)?.agentTools.get(agent.id)).toEqual([
+      { toolId: 'background-tool', name: 'ask_user', status: 'Waiting' },
+    ]);
+    expect(officeManager.getOffice('office-0')?.agentTools.has(agent.id)).toBe(false);
+    expect(bridge.showNativeNotification).toHaveBeenCalledWith(
+      expect.any(String), expect.any(String), { officeId: other.config.id, agentId: agent.id },
+    );
+    expect(document.getElementById('toast-container')?.textContent).toContain(agent.name);
+    vi.mocked(bridge.onCopilotAskUser).mock.calls[0][0](agent.id, 'background-tool', 'q1', 'Continue?', [], true, other.config.id);
+    expect(officeManager.getAgentStatus(other.config.id, agent.id)?.taskSummary).toBe('Continue?');
+    expect(officeManager.getAgentStatus('office-0', agent.id)?.taskSummary).toBeUndefined();
+  });
+
+  it('clears matching ask_user metadata when its completion arrives from a background office', async () => {
+    const { bridge } = await bootstrapMain();
+    const { officeManager } = await import('../../../src/office/officeManager');
+    const { setPendingAskUser, getPendingAskUser } = await import('../../../src/office/askUserRegistry');
+    const other = officeManager.createOffice('Background office', '.\\background');
+    const agentId = other.config.customAgents![0].id;
+    setPendingAskUser(agentId, {
+      toolId: 'background-question', requestId: 'request-a', question: 'Continue?', options: ['Yes'], freeform: false,
+    });
+    vi.mocked(bridge.onCopilotToolComplete).mock.calls[0][0](agentId, 'background-question', true, other.config.id);
+    expect(getPendingAskUser(agentId)).toBeUndefined();
   });
 });

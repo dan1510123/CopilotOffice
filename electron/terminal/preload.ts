@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { SessionHistoryEntry } from './protocol';
+import { isNotificationTarget, type NotificationTarget } from '../../src/util/notificationTarget';
 import type { OrchestratorSettings } from '../orchestrator/orchestratorSettingsStore';
 
 // Copilot event types
@@ -186,14 +187,14 @@ contextBridge.exposeInMainWorld('copilotBridge', {
     ipcRenderer.on('copilot-event', handler);
     return () => ipcRenderer.removeListener('copilot-event', handler);
   },
-  onCopilotToolStart: (callback: (agentId: string, toolName: string, toolId: string, status: string) => void) => {
-    const handler = (_event: unknown, agentId: string, toolName: string, toolId: string, status: string) => callback(agentId, toolName, toolId, status);
+  onCopilotToolStart: (callback: (agentId: string, toolName: string, toolId: string, status: string, officeId?: string) => void) => {
+    const handler = (_event: unknown, agentId: string, toolName: string, toolId: string, status: string, officeId?: string) => callback(agentId, toolName, toolId, status, officeId);
     ipcRenderer.on('copilot-tool-start', handler);
     return () => ipcRenderer.removeListener('copilot-tool-start', handler);
   },
   // spec 015: additive ask_user relay (renderer parity — no Phaser consumer required).
-  onCopilotAskUser: (callback: (agentId: string, toolId: string, requestId: string, question: string, options: { text: string }[], freeform: boolean) => void) => {
-    const handler = (_event: unknown, agentId: string, toolId: string, requestId: string, question: string, options: { text: string }[], freeform: boolean) => callback(agentId, toolId, requestId, question, options, freeform);
+  onCopilotAskUser: (callback: (agentId: string, toolId: string, requestId: string, question: string, options: { text: string }[], freeform: boolean, officeId?: string) => void) => {
+    const handler = (_event: unknown, agentId: string, toolId: string, requestId: string, question: string, options: { text: string }[], freeform: boolean, officeId?: string) => callback(agentId, toolId, requestId, question, options, freeform, officeId);
     ipcRenderer.on('copilot-ask-user', handler);
     return () => ipcRenderer.removeListener('copilot-ask-user', handler);
   },
@@ -208,8 +209,8 @@ contextBridge.exposeInMainWorld('copilotBridge', {
     ipcRenderer.on('copilot-elicitation-complete', handler);
     return () => ipcRenderer.removeListener('copilot-elicitation-complete', handler);
   },
-  onCopilotToolComplete: (callback: (agentId: string, toolId: string, success: boolean) => void) => {
-    const handler = (_event: unknown, agentId: string, toolId: string, success: boolean) => callback(agentId, toolId, success);
+  onCopilotToolComplete: (callback: (agentId: string, toolId: string, success: boolean, officeId?: string) => void) => {
+    const handler = (_event: unknown, agentId: string, toolId: string, success: boolean, officeId?: string) => callback(agentId, toolId, success, officeId);
     ipcRenderer.on('copilot-tool-complete', handler);
     return () => ipcRenderer.removeListener('copilot-tool-complete', handler);
   },
@@ -218,8 +219,8 @@ contextBridge.exposeInMainWorld('copilotBridge', {
     ipcRenderer.on('copilot-turn-end', handler);
     return () => ipcRenderer.removeListener('copilot-turn-end', handler);
   },
-  onCopilotTurnStart: (callback: (agentId: string) => void) => {
-    const handler = (_event: unknown, agentId: string) => callback(agentId);
+  onCopilotTurnStart: (callback: (agentId: string, officeId?: string) => void) => {
+    const handler = (_event: unknown, agentId: string, officeId?: string) => callback(agentId, officeId);
     ipcRenderer.on('copilot-turn-start', handler);
     return () => ipcRenderer.removeListener('copilot-turn-start', handler);
   },
@@ -257,8 +258,16 @@ contextBridge.exposeInMainWorld('copilotBridge', {
   },
 
   // Native OS notifications
-  showNativeNotification: (title: string, body: string): Promise<{ success: boolean }> => {
-    return ipcRenderer.invoke('show-native-notification', title, body);
+  showNativeNotification: (title: string, body: string, target?: NotificationTarget): Promise<{ success: boolean }> => {
+    return ipcRenderer.invoke('show-native-notification', title, body, target);
+  },
+  onNativeNotificationClick: (callback: (target: NotificationTarget) => void) => {
+    const handler = (_event: unknown, target: unknown) => {
+      if (isNotificationTarget(target)) callback(target);
+      else console.warn('[Notifications] Invalid native activation target');
+    };
+    ipcRenderer.on('native-notification-click', handler);
+    return () => ipcRenderer.removeListener('native-notification-click', handler);
   },
 
   // Terminal backend selection (ui-server / node-pty / sdk).
@@ -601,17 +610,18 @@ declare global {
       onTerminalExit: (callback: (agentId: string, exitCode: number, officeId?: string, sessionId?: string) => void) => () => void;
       onTerminalPreloadStatus: (callback: (agentId: string, status: 'preloading' | 'ready' | 'failed', officeId?: string) => void) => () => void;
       onCopilotEvent: (callback: (agentId: string, event: CopilotEventData) => void) => () => void;
-      onCopilotToolStart: (callback: (agentId: string, toolName: string, toolId: string, status: string) => void) => () => void;
-      onCopilotAskUser: (callback: (agentId: string, toolId: string, requestId: string, question: string, options: { text: string }[], freeform: boolean) => void) => () => void;
-      onCopilotToolComplete: (callback: (agentId: string, toolId: string, success: boolean) => void) => () => void;
+      onCopilotToolStart: (callback: (agentId: string, toolName: string, toolId: string, status: string, officeId?: string) => void) => () => void;
+      onCopilotAskUser: (callback: (agentId: string, toolId: string, requestId: string, question: string, options: { text: string }[], freeform: boolean, officeId?: string) => void) => () => void;
+      onCopilotToolComplete: (callback: (agentId: string, toolId: string, success: boolean, officeId?: string) => void) => () => void;
       onCopilotTurnEnd: (callback: (agentId: string, officeId?: string) => void) => () => void;
-      onCopilotTurnStart: (callback: (agentId: string) => void) => () => void;
+      onCopilotTurnStart: (callback: (agentId: string, officeId?: string) => void) => () => void;
       onCopilotUserMessage: (callback: (agentId: string) => void) => () => void;
       onSessionMetaUpdated: (callback: (agentId: string, meta: { title: string; sessionId?: string }, officeId?: string) => void) => () => void;
       removeTerminalListeners: () => void;
       removeCopilotListeners: () => void;
       requestHardReload: () => Promise<{ success: boolean }>;
-      showNativeNotification: (title: string, body: string) => Promise<{ success: boolean }>;
+      showNativeNotification: (title: string, body: string, target?: NotificationTarget) => Promise<{ success: boolean }>;
+      onNativeNotificationClick: (callback: (target: NotificationTarget) => void) => () => void;
       getBackendInfo: () => Promise<{ name: string; requested: string; fellBack: boolean; reason?: string } | null>;
       onBackendFallback: (callback: (info: { name: string; requested: string; fellBack: boolean; reason?: string }) => void) => void;
       onBackendOnline: (callback: (officeId: string, backend: string) => void) => void;

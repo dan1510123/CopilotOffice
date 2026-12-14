@@ -51,6 +51,7 @@ export function createMockCopilotBridge(
     removeCopilotListeners: vi.fn(),
     requestHardReload: vi.fn().mockResolvedValue({ success: true }),
     showNativeNotification: vi.fn().mockResolvedValue({ success: true }),
+    onNativeNotificationClick: vi.fn().mockReturnValue(() => {}),
     getBackendInfo: vi.fn().mockResolvedValue(null),
     onBackendFallback: vi.fn(),
     onBackendOnline: vi.fn(),

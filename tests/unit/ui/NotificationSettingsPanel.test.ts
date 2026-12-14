@@ -8,7 +8,7 @@ describe('ui/NotificationSettingsPanel', () => {
     const service = {
       getSettings: vi.fn(() => settings),
       updateSettings: vi.fn(),
-      notify: vi.fn(),
+      preview: vi.fn(),
     };
     return {
       panel: new NotificationSettingsPanel(service as any),
@@ -53,7 +53,7 @@ describe('ui/NotificationSettingsPanel', () => {
     panel.open();
 
     (document.querySelector('#notif-test-btn') as HTMLButtonElement).click();
-    expect(service.notify).toHaveBeenCalledWith('test', 'turnEnd', undefined, null);
+    expect(service.preview).toHaveBeenCalledWith();
 
     (document.querySelector('#notif-reset-btn') as HTMLButtonElement).click();
     expect(service.updateSettings).toHaveBeenCalled();
@@ -94,4 +94,3 @@ describe('ui/NotificationSettingsPanel', () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 });
-

@@ -9,6 +9,7 @@ import {
 } from '../config/notifications';
 import { STATUS_PRESENTATION, type StatusKey } from '../config/agentStatusPresentation';
 import { ToastNotificationManager } from './ToastNotification';
+import type { NotificationTarget } from '../util/notificationTarget';
 
 /**
  * Maps status-bearing notification events to their canonical status key so the toast
@@ -34,19 +35,19 @@ interface AgentInfo {
   color: number; // hex like 0x4488cc
 }
 
-type AgentResolver = (agentId: string) => AgentInfo | undefined;
+type AgentResolver = (agentId: string, officeId: string) => AgentInfo | undefined;
 
 export class NotificationService {
   private settings: NotificationSettings;
   private dedupeMap = new Map<string, number>(); // key → last-notified timestamp
   private toastManager: ToastNotificationManager;
   private resolveAgent: AgentResolver;
-  private onClickAgent?: (agentId: string) => void;
+  private onClickAgent?: (target: NotificationTarget) => void;
 
   constructor(
     toastManager: ToastNotificationManager,
     resolveAgent: AgentResolver,
-    onClickAgent?: (agentId: string) => void,
+    onClickAgent?: (target: NotificationTarget) => void,
   ) {
     this.settings = loadNotificationSettings();
     this.toastManager = toastManager;
@@ -70,27 +71,38 @@ export class NotificationService {
     saveNotificationSettings(settings);
   }
 
+  /** Settings previews have no agent destination and must not navigate. */
+  preview(): void {
+    this.toastManager.show({
+      agentId: 'notification-preview',
+      agentName: 'Notifications',
+      agentColor: STATUS_PRESENTATION.done.colorHex,
+      message: 'Notification preview',
+    });
+  }
+
   /**
    * Send a notification for an agent event.
-   * @param agentId - The agent that triggered the event
+   * @param target - The office and agent that triggered the event
    * @param eventType - Which event occurred
    * @param context - Optional context (e.g., toolName)
-   * @param selectedAgentId - Currently selected agent (skip if same)
+   * @param selectedTarget - Currently selected office and agent (skip if same)
    */
   notify(
-    agentId: string,
+    target: NotificationTarget,
     eventType: NotificationEventType,
     context?: NotifyContext,
-    selectedAgentId?: string | null,
+    selectedTarget?: NotificationTarget | null,
   ): void {
+    const { officeId, agentId } = target;
     // Skip if this agent is currently selected (user is already looking at it)
-    if (agentId === selectedAgentId) return;
+    if (agentId === selectedTarget?.agentId && officeId === selectedTarget.officeId) return;
 
     const eventConfig = this.settings.events[eventType];
     if (!eventConfig || !eventConfig.enabled) return;
 
     // Deduplication check
-    const dedupeKey = `${agentId}:${eventType}`;
+    const dedupeKey = JSON.stringify([officeId, agentId, eventType]);
     const now = Date.now();
     const lastNotified = this.dedupeMap.get(dedupeKey);
     if (lastNotified && now - lastNotified < this.settings.dedupeWindowMs) {
@@ -99,7 +111,7 @@ export class NotificationService {
     this.dedupeMap.set(dedupeKey, now);
 
     // Resolve agent info
-    const agent = this.resolveAgent(agentId);
+    const agent = this.resolveAgent(agentId, officeId);
     if (!agent) return;
 
     // Format message
@@ -117,7 +129,7 @@ export class NotificationService {
         agentName: agent.name,
         agentColor: colorHex,
         message,
-        onClick: () => this.onClickAgent?.(agentId),
+        onClick: () => this.onClickAgent?.({ officeId, agentId }),
         statusIcon: statusPres?.icon,
         statusColorHex: statusPres?.colorHex,
       });
@@ -126,10 +138,13 @@ export class NotificationService {
     // Native OS notification — lead with the canonical status icon when available.
     if (eventConfig.osNotification) {
       const titlePrefix = statusPres?.icon ?? '🏢';
-      window.copilotBridge?.showNativeNotification(
+      void window.copilotBridge?.showNativeNotification(
         `${titlePrefix} ${agent.name}`,
         message,
-      );
+        { officeId, agentId },
+      ).then(result => {
+        if (!result.success) console.warn('[Notifications] Native notification unavailable', { officeId, agentId });
+      }).catch(error => console.error('[Notifications] Native notification failed', { officeId, agentId }, error));
     }
   }
 

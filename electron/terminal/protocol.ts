@@ -547,6 +547,7 @@ export interface SrvCopilotEvent {
 export interface SrvCopilotToolStart {
   type: 'copilot-tool-start';
   agentId: string;
+  officeId: string;
   toolName: string;
   toolId: string;
   status: string;
@@ -562,6 +563,7 @@ export interface SrvCopilotToolStart {
 export interface SrvCopilotAskUser {
   type: 'copilot-ask-user';
   agentId: string;
+  officeId: string;
   toolId: string;
   /** SDK user_input.requested id (single-resolution key); '' on node-pty. */
   requestId: string;
@@ -575,6 +577,7 @@ export interface SrvCopilotAskUser {
 export interface SrvCopilotToolComplete {
   type: 'copilot-tool-complete';
   agentId: string;
+  officeId: string;
   toolId: string;
   success: boolean;
 }
@@ -699,6 +702,7 @@ export interface SrvCopilotTurnEnd {
 export interface SrvCopilotTurnStart {
   type: 'copilot-turn-start';
   agentId: string;
+  officeId: string;
 }
 
 export interface SrvCopilotUserMessage {

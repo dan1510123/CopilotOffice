@@ -51,6 +51,8 @@ Three components work together:
 Supported event types: `turnEnd`, `askUser`, `turnStart`, `toolStart`, `toolComplete`,
 `sessionReady`, `sessionError`.
 
+Agent notifications capture an immutable `{ officeId, agentId }` destination at creation. `NotificationService` resolves presentation, deduplicates, and suppresses selected agents using that office-qualified identity. In-app and native notification clicks share `NotificationNavigator`, which validates the destination, waits for navigation readiness, switches offices, and opens the existing terminal path. Never resolve a toast destination from the displayed office at click time. Native activation is exposed through `copilotBridge.onNativeNotificationClick`; unsubscribe on teardown. Settings previews are targetless and do not navigate.
+
 ## CameraDragController.ts — Camera Pan Controller
 
 Click-to-drag camera panning for the Phaser game viewport.

@@ -3,6 +3,7 @@ import { getDefaultSettings } from '../../../src/config/notifications';
 import { NotificationService } from '../../../src/ui/NotificationService';
 
 describe('ui/NotificationService', () => {
+  const target = { officeId: 'office-0', agentId: 'generalist' };
   beforeEach(() => {
     localStorage.clear();
   });
@@ -22,7 +23,7 @@ describe('ui/NotificationService', () => {
 
   it('skips notifications for selected agent', () => {
     const { service, toastManager } = createService();
-    service.notify('generalist', 'turnEnd', undefined, 'generalist');
+    service.notify(target, 'turnEnd', undefined, target);
     expect(toastManager.show).not.toHaveBeenCalled();
   });
 
@@ -31,9 +32,9 @@ describe('ui/NotificationService', () => {
     vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
 
     const { service, toastManager } = createService();
-    service.notify('generalist', 'turnEnd');
-    service.notify('generalist', 'turnEnd');
-    service.notify('generalist', 'turnStart');
+    service.notify(target, 'turnEnd');
+    service.notify(target, 'turnEnd');
+    service.notify(target, 'turnStart');
 
     expect(toastManager.show).toHaveBeenCalledTimes(2);
   });
@@ -46,7 +47,7 @@ describe('ui/NotificationService', () => {
     settings.events.toolStart.osNotification = true;
     service.updateSettings(settings);
 
-    service.notify('generalist', 'toolStart', { toolName: 'edit' });
+    service.notify(target, 'toolStart', { toolName: 'edit' });
 
     expect(toastManager.show).toHaveBeenCalled();
     const toastPayload = (toastManager.show as any).mock.calls[0][0];
@@ -57,8 +58,38 @@ describe('ui/NotificationService', () => {
 
   it('ignores unknown agents', () => {
     const { service, toastManager } = createService();
-    service.notify('unknown', 'turnEnd');
+    service.notify({ ...target, agentId: 'unknown' }, 'turnEnd');
     expect(toastManager.show).not.toHaveBeenCalled();
   });
-});
 
+  it('keeps same-ID agents in different offices independent of selection and dedupe', () => {
+    const { service, toastManager } = createService();
+    service.notify(target, 'turnEnd');
+    service.notify({ ...target, officeId: 'office-1' }, 'turnEnd', undefined, target);
+    expect(toastManager.show).toHaveBeenCalledTimes(2);
+  });
+
+  it('captures the original office for toast and native activation', () => {
+    const { service, toastManager, onClickAgent } = createService();
+    const origin = { ...target };
+    const settings = service.getSettings();
+    settings.events.turnEnd.osNotification = true;
+    service.updateSettings(settings);
+    service.notify(origin, 'turnEnd');
+    origin.officeId = 'office-1';
+    toastManager.show.mock.calls[0][0].onClick();
+    expect(onClickAgent).toHaveBeenCalledWith(target);
+    expect(window.copilotBridge.showNativeNotification).toHaveBeenCalledWith(
+      expect.any(String), expect.any(String), target,
+    );
+  });
+
+  it('passes the origin office to the agent resolver', () => {
+    const resolver = vi.fn(() => ({ name: 'Custom agent', color: 0x4488cc }));
+    const toastManager = { show: vi.fn() };
+    const service = new NotificationService(toastManager as any, resolver);
+    service.notify(target, 'turnEnd');
+    expect(resolver).toHaveBeenCalledWith('generalist', 'office-0');
+    expect(toastManager.show).toHaveBeenCalledWith(expect.objectContaining({ agentName: 'Custom agent' }));
+  });
+});

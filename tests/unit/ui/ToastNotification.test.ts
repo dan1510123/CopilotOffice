@@ -51,6 +51,19 @@ describe('ui/ToastNotificationManager', () => {
     manager.destroy();
   });
 
+  it('dismisses without navigating when the close control is clicked', () => {
+    const manager = createManager();
+    const onClick = vi.fn();
+    manager.show({
+      agentId: 'generalist', agentName: 'Gene', agentColor: '#4488cc', message: 'Done', onClick,
+    });
+    (document.querySelector('.toast-dismiss') as HTMLElement).click();
+    expect(onClick).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(300);
+    expect(document.querySelector('#toast-container')?.children.length).toBe(0);
+    manager.destroy();
+  });
+
   it('limits to 3 visible toasts', () => {
     const manager = createManager();
     for (let i = 0; i < 4; i += 1) {
@@ -99,4 +112,3 @@ describe('ui/ToastNotificationManager', () => {
     manager.destroy();
   });
 });
-
