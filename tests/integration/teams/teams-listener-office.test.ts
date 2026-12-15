@@ -6,6 +6,10 @@ import type { MessageSource } from '../../../electron/teams/chatsvcClient';
 import type { SessionGateway, AgentEvent } from '../../../electron/teams/sessionGateway';
 import type { TokenProvider } from '../../../electron/teams/auth';
 import type { InboundMessage, TeamsSettings } from '../../../electron/teams/types';
+import { ACK_QUIPS } from '../../../electron/teams/ackQuips';
+import { escapeHtml } from '../../../electron/teams/htmlText';
+
+const isAckQuip = (html: string): boolean => ACK_QUIPS.some((quip) => html.includes(escapeHtml(quip)));
 
 const CHANNEL = '19:abc@thread.tacv2';
 const CHANNEL_ENC = '19%3Aabc%40thread.tacv2';
@@ -341,8 +345,7 @@ describe('Teams listener office (spec 023)', () => {
     h.inbound()(msg({ threadRootId: 'rootDan', content: 'hello there' }));
     await tick();
     expect(h.submitted).toEqual([{ agentId: 'debugger', prompt: 'hello there' }]);
-    // No plain "ack" reply was posted for this agent (only its eventual turn reply, if any).
-    expect(h.replied.some((r) => r.html === 'ack')).toBe(false);
+    expect(h.replied).toHaveLength(0);
   });
 
   it('without ackDisabled, the global ackEnabled setting still controls the ack reply', async () => {
@@ -356,7 +359,7 @@ describe('Teams listener office (spec 023)', () => {
 
     h.inbound()(msg({ threadRootId: 'rootGene', content: 'hello there' }));
     await tick();
-    expect(h.replied.some((r) => r.html === 'ack')).toBe(true);
+    expect(h.replied.some((r) => isAckQuip(r.html))).toBe(true);
   });
 
   it('initMessageDisabled binds an existing thread silently without posting the online announcement', async () => {
@@ -422,7 +425,7 @@ describe('Teams listener office (spec 023)', () => {
       h.inbound()(msg({ messageId: 'post-1', threadRootId: '', content: 'first root post' }));
       await tick();
       expect(h.submitted).toEqual([{ agentId: 'generalist', prompt: 'first root post' }]);
-      expect(h.replied.some((r) => r.threadRootId === 'post-1' && r.html === 'ack')).toBe(true);
+      expect(h.replied.some((r) => r.threadRootId === 'post-1' && isAckQuip(r.html))).toBe(true);
 
       h.emitAgentEvent({ officeId: 'office-L', agentId: 'generalist', kind: 'message', content: 'reply to post 1' });
       h.emitAgentEvent({ officeId: 'office-L', agentId: 'generalist', kind: 'turn-end' });

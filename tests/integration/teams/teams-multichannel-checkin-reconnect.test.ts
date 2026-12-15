@@ -7,6 +7,7 @@ import type { SessionGateway, AgentEvent } from '../../../electron/teams/session
 import type { TokenProvider } from '../../../electron/teams/auth';
 import type { InboundMessage, TeamsSettings, OnlineAgentBinding } from '../../../electron/teams/types';
 import { ACK_QUIPS, ORCHESTRATOR_ACK_QUIPS } from '../../../electron/teams/ackQuips';
+import { escapeHtml } from '../../../electron/teams/htmlText';
 
 const CH_A = '19:aaa@thread.tacv2';
 const CH_B = '19:bbb@thread.tacv2';
@@ -132,8 +133,8 @@ describe('teams check-ins (US5, FR-016)', () => {
   });
 });
 
-describe('teams acknowledgment (plain "ack", no label/quip)', () => {
-  it('posts a plain "ack" reply on dispatch when enabled — no label, emoji, or quip', async () => {
+describe('teams acknowledgment', () => {
+  it('posts a labeled agent quip on dispatch when enabled', async () => {
     const h = makeHarness({ settings: baseSettings({ ackEnabled: true }) });
     await h.service.start();
     await h.service.register({ officeId: 'office-0', agentId: 'generalist', displayName: 'Gene', workingDir: '.' });
@@ -141,20 +142,22 @@ describe('teams acknowledgment (plain "ack", no label/quip)', () => {
     h.inbound()(inbound(CH_A, 'root-1', 'do a task'));
     await new Promise((r) => setTimeout(r, 20));
 
-    const ack = h.replies.find((r) => r.html === 'ack');
+    const ack = h.replies.find((r) => ACK_QUIPS.some((quip) => r.html.includes(escapeHtml(quip))));
     expect(ack).toBeDefined();
+    expect(ack!.html).toMatch(/^🤖 <b>Gene<\/b> ⌛ .* <i>\(message received\)<\/i>$/);
   });
 
   it('does not ack when disabled', async () => {
     const h = makeHarness({ settings: baseSettings({ ackEnabled: false }) });
     await h.service.start();
     await h.service.register({ officeId: 'office-0', agentId: 'generalist', displayName: 'Gene', workingDir: '.' });
+    h.replies.length = 0;
     h.inbound()(inbound(CH_A, 'root-1', 'do a task'));
     await new Promise((r) => setTimeout(r, 20));
-    expect(h.replies.some((r) => r.html === 'ack')).toBe(false);
+    expect(h.replies).toHaveLength(0);
   });
 
-  it('posts the same plain "ack" for orchestrator dispatches too — no quip pool distinction', async () => {
+  it('uses the orchestrator quip pool for orchestrator dispatches', async () => {
     const h = makeHarness({ settings: baseSettings({ ackEnabled: true }) });
     h.sessionByAgent.orchestrator = 'orchestrator-session';
     await h.service.start();
@@ -168,10 +171,9 @@ describe('teams acknowledgment (plain "ack", no label/quip)', () => {
     h.inbound()(inbound(CH_A, 'root-1', 'coordinate the team'));
     await new Promise((r) => setTimeout(r, 20));
 
-    const ack = h.replies.find((r) => r.html === 'ack');
+    const ack = h.replies.find((r) => ORCHESTRATOR_ACK_QUIPS.some((quip) => r.html.includes(escapeHtml(quip))));
     expect(ack).toBeDefined();
-    expect(ORCHESTRATOR_ACK_QUIPS.some((quip) => ack!.html.includes(quip))).toBe(false);
-    expect(ACK_QUIPS.some((quip) => ack!.html.includes(quip))).toBe(false);
+    expect(ACK_QUIPS.some((quip) => ack!.html.includes(escapeHtml(quip)))).toBe(false);
   });
 
   it('prefixes the assistant reply with the bold agent name', async () => {
@@ -196,10 +198,12 @@ describe('teams acknowledgment (plain "ack", no label/quip)', () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(h.submitted).toHaveLength(1);
 
-    // Simulate Teams echoing our plain "ack" reply back (replyToThread returns messageId 'x').
+    const ack = h.replies.find((r) => ACK_QUIPS.some((quip) => r.html.includes(escapeHtml(quip))));
+    expect(ack).toBeDefined();
+    // Simulate Teams echoing our acknowledgment (replyToThread returns messageId 'x').
     h.inbound()({
       messageId: 'x', channelId: CH_A, threadRootId: 'root-1', senderName: 'Gene (app identity)',
-      content: 'ack', composeTime: new Date().toISOString(), hasMarker: false,
+      content: ack!.html, composeTime: new Date().toISOString(), hasMarker: false,
     });
     await new Promise((r) => setTimeout(r, 20));
     // No second dispatch — the echo was dropped by the message-id guard.
